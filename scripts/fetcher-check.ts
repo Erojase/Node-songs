@@ -1,0 +1,101 @@
+import assert from 'assert';
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { Fetcher, normalizeQuery } from '../fetcher';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fetcher-'));
+const dir = path.join(tmp, 'cache');
+const countFile = path.join(tmp, 'calls');
+
+// Fake yt-dlp: search mode prints id/title/duration/url; download mode writes the -o file.
+const fake = path.join(tmp, 'fake-ytdlp.sh');
+fs.writeFileSync(fake, `#!/bin/bash
+echo x >> "${countFile}"
+if [[ "$1" == ytsearch1:* ]]; then
+  printf 'abc123\\nSong Title\\n61\\n%s\\n' "$FAKE_URL"
+else
+  while [[ $# -gt 0 ]]; do [[ "$1" == -o ]] && out="$2"; shift; done
+  sleep 0.2; echo data > "$(echo "$out" | sed 's/%(ext)s/m4a/')"
+fi
+`, { mode: 0o755 });
+process.env.YTDLP_BIN = fake;
+const calls = () => (fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').split('\n').length - 1 : 0);
+
+async function main() {
+    assert.strictEqual(normalizeQuery('  Daft   PUNK '), 'daft punk');
+
+    // local server stands in for googlevideo: ranged 206 responses
+    const body = Buffer.alloc(1000, 7);
+    const srv = http.createServer((req, res) => {
+        const [s, e] = /bytes=(\d+)-(\d+)/.exec(String(req.headers.range))!.slice(1).map(Number);
+        const end = Math.min(e, body.length - 1);
+        res.writeHead(206, { 'content-range': `bytes ${s}-${end}/${body.length}` });
+        res.end(body.subarray(s, end + 1));
+    }).listen(0);
+    await new Promise(r => srv.once('listening', r));
+    process.env.FAKE_URL = `http://127.0.0.1:${(srv.address() as { port: number }).port}/v?mime=audio%2Fmp4`;
+
+    const f = new Fetcher({ cacheDir: dir });
+    const [a, b] = await Promise.all([f.resolve('Hello  World'), f.resolve('hello world')]);
+    assert.strictEqual(calls(), 1, 'concurrent resolves share one yt-dlp call');
+    assert.deepStrictEqual(a, b);
+    assert.strictEqual(a.durationSec, 61);
+    assert.strictEqual(a.webUrl, 'https://www.youtube.com/watch?v=abc123');
+    await f.resolve(' HELLO world ');
+    assert.strictEqual(calls(), 1, 'repeat hits cache');
+    assert.ok((await new Fetcher({ cacheDir: dir }).resolve('hello world')).streamUrl, 'cache persisted to disk');
+    await assert.rejects(f.resolve('   '), /Empty/);
+
+    // stale entry keeps id/title but loses streamUrl
+    const cf = path.join(dir, 'search-cache.json');
+    const j = JSON.parse(fs.readFileSync(cf, 'utf8'));
+    j['hello world'].at = Date.now() - 2 * 3600e3;
+    fs.writeFileSync(cf, JSON.stringify(j));
+    const stale = await new Fetcher({ cacheDir: dir }).resolve('hello world');
+    assert.strictEqual(stale.streamUrl, undefined);
+    assert.strictEqual(stale.title, 'Song Title');
+
+    // download via stream url: de-duped, no leftover .part, ranged chunks reassembled
+    assert.strictEqual(f.cachedFile(a), undefined);
+    fs.writeFileSync(path.join(dir, 'abc123.m4a.part'), 'half');
+    assert.strictEqual(f.cachedFile(a), undefined, '.part is never cached');
+    const [p1, p2] = [f.ensureFile(a), f.ensureFile(a)];
+    assert.strictEqual(p1, p2, 'concurrent ensureFile de-duped');
+    const file = await p1;
+    assert.strictEqual(fs.statSync(file).size, 1000);
+    assert.strictEqual(f.cachedFile(a), file);
+    assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
+
+    // fallback to yt-dlp download when stream url is dead
+    const t2 = { ...a, id: 'zzz', streamUrl: 'http://127.0.0.1:1/x' };
+    const before = calls();
+    const file2 = await f.ensureFile(t2);
+    assert.strictEqual(calls(), before + 1);
+    assert.ok(file2.endsWith('zzz.m4a') && fs.existsSync(file2));
+    assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
+
+    // failures reject
+    process.env.YTDLP_BIN = '/nonexistent/yt-dlp';
+    await assert.rejects(new Fetcher({ cacheDir: path.join(tmp, 'c2') }).resolve('nope'), /yt-dlp failed/);
+    srv.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    console.log('fetcher-check: offline OK');
+
+    if (process.env.LIVE === '1') {
+        // LIVE_BIN overrides the yt-dlp binary (default: pinned resources/ one)
+        if (process.env.LIVE_BIN) process.env.YTDLP_BIN = process.env.LIVE_BIN; else delete process.env.YTDLP_BIN;
+        const live = new Fetcher({ cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'fetcher-live-')) });
+        const time = async <T>(l: string, fn: () => Promise<T>) => {
+            const t = Date.now(); const r = await fn(); console.log(`${l}: ${Date.now() - t}ms`); return r;
+        };
+        const tr = await time('resolve cold', () => live.resolve('daft punk one more time'));
+        console.log(tr.id, tr.title, tr.durationSec, tr.streamUrl ? 'stream url ok' : 'no stream url');
+        await time('resolve cached', () => live.resolve('Daft Punk  one more time'));
+        const p = await time('ensureFile', () => live.ensureFile(tr));
+        console.log(p, fs.statSync(p).size, 'bytes');
+        await time('ensureFile cached', () => live.ensureFile(tr));
+    }
+}
+main().catch(e => { console.error(e); process.exit(1); });
