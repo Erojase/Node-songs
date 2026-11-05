@@ -1,130 +1,144 @@
-import { ChildProcess, execFile } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
-export enum PlayerState{
+export enum PlayerState {
     Idle = 0,
     Paused = 1,
     Playing = 2
 }
 
+const resourcesDir = path.resolve(__dirname, 'resources');
+const win = process.platform === 'win32';
+
+function bin(name: string): string {
+    return path.join(resourcesDir, win && !name.endsWith('.exe') ? name + '.exe' : name);
+}
+
+function ytDlpName(): string {
+    return process.platform === 'darwin' ? 'yt-dlp_macos' : win ? 'yt-dlp.exe' : 'yt-dlp_linux';
+}
+
+function run(file: string, args: string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+        execFile(file, args, { maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+            if (err) reject(new Error(`${path.basename(file)} failed: ${String(stderr).trim() || err.message}`));
+            else resolve(String(stdout));
+        });
+    });
+}
+
 export class Player {
-
-    private readonly dir;
-
-    private readonly ytUrlPrefix = "https://www.youtube.com/watch?v=";
+    private readonly dir = path.resolve(__dirname, 'temp');
+    private readonly ytUrlPrefix = 'https://www.youtube.com/watch?v=';
+    private readonly onChange: () => void;
 
     public volume = 100;
 
     private startTime = 0;
-
     private currentTime = 0;
-
-    private currentSongProcess: ChildProcess;
-
+    private proc: ChildProcess | undefined = undefined;
     private playerState = PlayerState.Idle;
+    private currentSongPath = '';
+    private finishCallback: () => void = () => {};
+    private reqId = 0;
 
-    private currentSongPath = "";
+    public get state(): PlayerState {
+        return this.playerState;
+    }
 
-    constructor(){
-        this.dir = path.resolve("./temp") + "/";
-        if (!fs.existsSync(this.dir)) {
-            fs.mkdirSync(this.dir)
+    constructor(opts?: { onChange?: () => void }) {
+        this.onChange = opts?.onChange ?? (() => {});
+        fs.mkdirSync(this.dir, { recursive: true });
+        process.on('exit', () => this.proc?.kill());
+    }
+
+    public async searchId(keyword: string): Promise<string> {
+        const out = await run(bin(ytDlpName()), [`ytsearch:${keyword}`, '--skip-download', '--get-id']);
+        const id = out.trim().split('\n')[0].trim();
+        if (!id) throw new Error(`No results for "${keyword}"`);
+        return id;
+    }
+
+    public async searchUrl(keyword: string): Promise<string> {
+        return this.ytUrlPrefix + (await this.searchId(keyword));
+    }
+
+    public async searchAndPlay(keyword: string, onFinish: () => void): Promise<void> {
+        const req = ++this.reqId;
+        const id = await this.searchId(keyword);
+        if (req !== this.reqId) return;
+        const wav = path.join(this.dir, id + '.wav');
+        if (!fs.existsSync(wav)) {
+            await run(bin(ytDlpName()), [
+                '-x', '--audio-format', 'wav',
+                '--ffmpeg-location', resourcesDir,
+                '--no-playlist',
+                '-o', path.join(this.dir, id + '.%(ext)s'),
+                this.ytUrlPrefix + id,
+            ]);
+            if (req !== this.reqId) return;
+            if (!fs.existsSync(wav)) throw new Error(`Download finished but ${wav} is missing`);
         }
+        this.play(wav, onFinish);
     }
 
-    public async searchAndPlay(keyword: string, finishCallback:any) {
-        let self = this; 
-        let id = await this.searchId(keyword);
-        if (fs.existsSync(this.dir+id+".wav")) {
-            this.play(self.dir + id+".wav", finishCallback);
-        } else {
-            execFile("resources/yt-dlp_macos", ["-x", `${this.ytUrlPrefix+id}`, "-o", this.dir + id], async function (err, data) {
-            if (err) {
-                console.log(err)
-            }
-            await self.toWav(self.dir + id+".opus", id).then(() => {
-                fs.unlinkSync(self.dir + id+".opus")
-                self.play(self.dir + id+".wav", finishCallback);
-            });
-        });
-        }
-        
+    public play(filePath: string, onFinish: () => void): void {
+        this.reqId++; // invalidate any in-flight searchAndPlay
+        this.currentSongPath = filePath;
+        this.finishCallback = onFinish;
+        this.launch(0);
     }
 
-    public searchUrl(keyword: string) {
-        let self = this;
-        return new Promise<string>((resolve, reject) => {
-            execFile("resources/yt-dlp_macos", [`ytsearch:${keyword}`, "--skip-download", "--get-id"], async function (err, data) {
-                if (err) console.log(err);
-                resolve(self.ytUrlPrefix + data.toString().trim());
-            });
-        })
+    public play_pause(): void {
+        if (this.playerState === PlayerState.Playing) this.pause();
+        else if (this.playerState === PlayerState.Paused) this.resume();
     }
 
-    public searchId(keyword: string) {
-        return new Promise<string>((resolve, reject) => {
-            execFile("resources/yt-dlp_macos", [`ytsearch:${keyword}`, "--skip-download", "--get-id"], async function (err, data) {
-                if (err) console.log(err);
-                resolve(data.toString().trim());
-            });
-        })
+    public pause(): void {
+        if (this.playerState !== PlayerState.Playing) return;
+        this.currentTime = Date.now() / 1000 - this.startTime;
+        this.stopProc();
+        this.setState(PlayerState.Paused);
     }
 
-    public play_pause(){     
-        switch (this.playerState) {
-            case PlayerState.Idle:
-                break;
-            case PlayerState.Paused:
-                this.resume();
-                break;
-            case PlayerState.Playing:
-                this.pause();
-                break;
-            default:
-                break;
-        }
+    public resume(): void {
+        if (this.playerState !== PlayerState.Paused) return;
+        this.launch(this.currentTime);
     }
 
-    public async play(path: string, finishCallback:any) {
-        this.pause();
-        this.playerState = PlayerState.Playing;
-        this.currentSongPath = path;
-        this.startTime = Date.now()/1000;
-        this.currentSongProcess = execFile("resources/ffplay", ["-i", this.currentSongPath, "-autoexit", "-nodisp", "-volume", `${this.volume}`]);
-        this.currentSongProcess.on("exit", ()=>{
-            this.playerState = PlayerState.Idle;
-            finishCallback();
-        })
+    // Kill silently: detaching this.proc first makes the exit handler ignore it.
+    private stopProc(): void {
+        const p = this.proc;
+        this.proc = undefined;
+        p?.kill();
     }
 
-    public pause() {
-        if (this.currentSongProcess) {
-            this.currentSongProcess.kill();
-            this.currentTime = Date.now()/1000 - this.startTime; 
-            this.playerState = PlayerState.Paused;
-            console.log(`Song stopped at ${new Date(this.currentTime * 1000).toISOString().slice(11, 19)}`);
-        }
+    private launch(offsetSeconds: number): void {
+        this.stopProc();
+        const p = spawn(bin('ffplay'), [
+            '-loglevel', 'quiet',
+            '-nodisp', '-autoexit',
+            '-volume', `${this.volume}`,
+            '-ss', `${offsetSeconds}`,
+            '-i', this.currentSongPath,
+        ], { stdio: 'ignore' });
+        this.proc = p;
+        this.currentTime = offsetSeconds;
+        this.startTime = Date.now() / 1000 - offsetSeconds;
+        const done = () => {
+            if (this.proc !== p) return;
+            this.proc = undefined;
+            this.setState(PlayerState.Idle);
+            this.finishCallback();
+        };
+        p.on('exit', done);
+        p.on('error', done);
+        this.setState(PlayerState.Playing);
     }
 
-    public async resume() {
-        this.playerState = PlayerState.Playing;
-        this.currentSongProcess = execFile("resources/ffplay", ["-ss", new Date(this.currentTime * 1000).toISOString().slice(11, 19), "-i", this.currentSongPath, "-autoexit", "-nodisp"]);
-        console.log(`Song resumed at ${new Date(this.currentTime * 1000).toISOString().slice(11, 19)}`);
-    }
-    
-
-    private async toWav(filepath: string, name:string) {
-        return new Promise<void>((resolve, reject) => {
-            execFile("resources/ffmpeg", ["-i", filepath, "-vn", "-ar", "44100", "-ac", "2", "-b:a", "192k", this.dir +name+".wav"], (err, data) => {
-                if (err) {
-                    reject();
-                    return;
-                }
-                resolve();
-                return;
-            });
-        })
-    
+    private setState(s: PlayerState): void {
+        this.playerState = s;
+        this.onChange();
     }
 }
