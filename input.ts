@@ -4,6 +4,7 @@ import { KEYS } from "./keys";
 export interface Key {
     name: string; // readline key name ("left", "return", "a", ...), "" when unnamed
     ch: string;   // printable character, "" for non-printable keys
+    ctrl?: boolean;
 }
 
 export class Input {
@@ -22,7 +23,7 @@ export class Input {
         stdin.on("keypress", (ch: string | undefined, key: readline.Key | undefined) => {
             if (key?.ctrl && key.name === "c") process.exit();
             const printable = !!ch && ch.length === 1 && ch >= " " && !key?.ctrl && !key?.meta;
-            this.push({ name: key?.name ?? "", ch: printable ? ch! : "" });
+            this.push({ name: key?.name ?? "", ch: printable ? ch! : "", ctrl: !!key?.ctrl });
         });
         process.on("exit", () => stdin.isTTY && stdin.setRawMode(false));
     }
@@ -43,24 +44,30 @@ export class Input {
         return new Promise((resolve) => { this.waiter = resolve; });
     }
 
-    /** Reads a line, echoing as typed. Escape cancels and returns "". */
-    public async getWord(): Promise<string> {
+    /**
+     * Reads a line. Escape cancels and returns "". With `onChange` the caller draws the text
+     * (called with the current text after every edit); without it the text is echoed to stdout.
+     */
+    public async getWord(onChange?: (text: string) => void): Promise<string> {
         let word = "";
+        const set = (w: string, echo: string) => {
+            word = w;
+            if (onChange) onChange(word);
+            else if (echo) process.stdout.write(echo);
+        };
         for (;;) {
-            const { name, ch } = await this.getKey();
+            const { name, ch, ctrl } = await this.getKey();
             if (name === KEYS.ENTER || name === "enter") break;
             if (name === KEYS.ESCAPE) { word = ""; break; }
-            if (name === "backspace") {
-                if (word) {
-                    word = word.slice(0, -1);
-                    process.stdout.write("\b \b");
-                }
+            if (name === KEYS.BACKSPACE) {
+                if (word) set(word.slice(0, -1), "\b \b");
+            } else if (ctrl && name === "u") {
+                set("", "");
             } else if (ch) {
-                word += ch;
-                process.stdout.write(ch);
+                set(word + ch, ch);
             }
         }
-        process.stdout.write("\n");
+        if (!onChange) process.stdout.write("\n");
         return word.trim();
     }
 }

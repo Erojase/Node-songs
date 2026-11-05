@@ -1,97 +1,263 @@
-import { Input } from "./input";
+import { Input, Key } from "./input";
 import { KEYS } from "./keys";
 import { Player, PlayerState } from "./player";
 import { Playlist } from "./playlist";
+import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
+
+type Help = [string, string][];
+interface Screen { crumb: string; body: () => string[]; help: () => Help }
+
+const SEEK = 5;
+const VOL_STEP = 5;
+const ALT_ON = "\x1b[?1049h\x1b[?25l";
+const ALT_OFF = "\x1b[?25h\x1b[?1049l";
 
 export class Menu {
 
+    private readonly theme = makeTheme();
     private nowPlaying = "";
-    private status = "";
-    private redraw: (() => void) | undefined; // set only while the main menu waits for a key
+    private toast: { text: string; kind: "info" | "error" } | undefined;
+    private toastTimer: NodeJS.Timeout | undefined;
+    private screen: Screen | undefined;     // what refresh()/the ticker repaint
+    private ticker: NodeJS.Timeout | undefined;
+    private skip: (() => void) | undefined; // next-track, set while a playlist plays
+    private active = false;
 
-    private readonly options: [string, () => Promise<void>][] = [
-        ["Play Song", () => this.playSong()],
-        ["Volume", () => this.volume()],
-        ["List Playlists", () => this.listPlaylists()],
-        ["Create Playlist", () => this.createPlaylist()],
-        ["Play Playlist", () => this.playPlaylist()],
-        ["Add Song", () => this.addSong()],
-        ["Exit", async () => { console.clear(); process.exit(); }],
+    private readonly options: [string, string, () => Promise<void>][] = [
+        ["Play Song", "search YouTube and play", () => this.playSong()],
+        ["List Playlists", "browse and play saved songs", () => this.listPlaylists()],
+        ["Create Playlist", "start a new, empty playlist", () => this.createPlaylist()],
+        ["Play Playlist", "play every song in order", () => this.playPlaylist()],
+        ["Add Song", "save a song into a playlist", () => this.addSong()],
+        ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
     constructor(private player: Player, private playlist: Playlist, private input: Input) { }
 
-    /** Repaint the main menu (player state changed, background error, ...). No-op inside sub-screens. */
+    /** Repaint the current screen (player state changed, background error, ...). */
     public refresh() {
-        this.redraw?.();
+        this.paint();
     }
 
     public async run() {
-        let cursor = 0;
-        for (;;) {
-            this.redraw = () => this.render(cursor);
-            this.render(cursor);
-            const { name } = await this.input.getKey();
-            this.redraw = undefined;
-            switch (name) {
-                case KEYS.LEFT:
-                    cursor = Math.max(0, cursor - 1);
-                    break;
-                case KEYS.RIGHT:
-                    cursor = Math.min(this.options.length - 1, cursor + 1);
-                    break;
-                case KEYS.ENTER:
-                    this.status = "";
-                    try {
-                        await this.options[cursor][1]();
-                    } catch (e) {
-                        this.status = `Error: ${(e as Error).message}`;
-                    }
-                    break;
+        this.enter();
+        try {
+            let cursor = 0;
+            for (;;) {
+                this.show({
+                    crumb: "main",
+                    body: () => this.mainBody(cursor),
+                    help: () => {
+                        const h: Help = [["↑↓", "move"], ["enter", "select"]];
+                        if (this.player.state !== PlayerState.Idle) h.push(["←→", "seek"]);
+                        h.push(["space", "play/pause"]);
+                        if (this.skip) h.push(["n", "next"]);
+                        h.push(["+/-", "volume"], ["q", "quit"]);
+                        return h;
+                    },
+                });
+                const { name } = await this.key();
+                switch (name) {
+                    case KEYS.UP:
+                        cursor = Math.max(0, cursor - 1);
+                        break;
+                    case KEYS.DOWN:
+                        cursor = Math.min(this.options.length - 1, cursor + 1);
+                        break;
+                    case KEYS.LEFT:
+                    case KEYS.RIGHT:
+                        this.seek(name === KEYS.LEFT ? -SEEK : SEEK);
+                        break;
+                    case KEYS.ENTER:
+                        this.setToast();
+                        try {
+                            await this.options[cursor][2]();
+                        } catch (e) {
+                            this.setToast(`Error: ${(e as Error).message}`, "error");
+                        }
+                        break;
+                }
             }
+        } catch (e) {
+            this.leave(); // so the error message lands on the normal screen
+            throw e;
         }
     }
 
-    private render(cursor: number) {
-        console.clear();
-        const title = "Music I Guess";
-        const dashes = "-".repeat(Math.max(0, Math.floor(((process.stdout.columns ?? 80) / 2) - (4 + title.length))));
-        process.stdout.write(`<${dashes} ${title} ${dashes}>\n\n`);
-        process.stdout.write(this.options.map(([label], i) => (i === cursor ? `> ${label}` : label)).join("   "));
+    // ---- terminal lifecycle ----
 
-        if (this.nowPlaying) {
-            const state = this.player.state === PlayerState.Paused ? " [paused]"
-                : this.player.state === PlayerState.Idle ? " [loading...]" : "";
-            process.stdout.write(`\n\n\nNow playing: ${this.nowPlaying}${state}`);
-        }
-        if (this.status) process.stdout.write(`\n\n${this.status}`);
+    private enter() {
+        if (this.active) return;
+        this.active = true;
+        process.stdout.write(ALT_ON);
+        process.on("exit", this.leave);
+        for (const sig of ["SIGTERM", "SIGHUP"] as const) process.on(sig, () => process.exit(0));
+        process.stdout.on("resize", this.paint);
     }
+
+    private leave = () => {
+        if (!this.active) return;
+        this.active = false;
+        this.screen = undefined;
+        this.stopTicker();
+        if (this.toastTimer) clearTimeout(this.toastTimer);
+        process.stdout.off("resize", this.paint);
+        process.stdout.write(ALT_OFF);
+    };
+
+    private quit(): never {
+        this.leave();
+        process.exit(0);
+    }
+
+    // ---- painting ----
+
+    private show(screen: Screen) {
+        this.screen = screen;
+        if (!this.ticker) {
+            // only repaints while something is playing/loading; unref'd so it never keeps the process alive
+            this.ticker = setInterval(() => { if (this.nowPlaying) this.paint(); }, 250);
+            this.ticker.unref();
+        }
+        this.paint();
+    }
+
+    private stopTicker() {
+        if (this.ticker) clearInterval(this.ticker);
+        this.ticker = undefined;
+    }
+
+    private paint = () => {
+        const s = this.screen;
+        if (!s || !this.active) return;
+        const cols = Math.max(20, process.stdout.columns || 80);
+        const rows = Math.max(8, process.stdout.rows || 24);
+        process.stdout.write(buildFrame({
+            cols, rows, theme: this.theme,
+            crumb: s.crumb,
+            body: s.body(),
+            toast: this.toast,
+            bar: nowPlayingLines(this.nowInfo(), cols, this.theme),
+            help: helpLine(s.help(), this.theme),
+        }));
+    };
+
+    private nowInfo(): NowInfo {
+        const st = this.player.state;
+        const mode = !this.nowPlaying ? "idle"
+            : st === PlayerState.Playing ? "playing"
+            : st === PlayerState.Paused ? "paused" : "loading";
+        return {
+            title: this.nowPlaying, mode,
+            position: this.player.position, duration: this.player.duration,
+            volume: this.player.volume, tick: Date.now() / 100,
+        };
+    }
+
+    private setToast(text?: string, kind: "info" | "error" = "info") {
+        if (this.toastTimer) clearTimeout(this.toastTimer);
+        this.toast = text ? { text, kind } : undefined;
+        if (text) {
+            this.toastTimer = setTimeout(() => { this.toast = undefined; this.paint(); }, 4000);
+            this.toastTimer.unref();
+        }
+        this.paint();
+    }
+
+    private mainBody(cursor: number): string[] {
+        const t = this.theme;
+        const labelW = Math.max(...this.options.map(([l]) => l.length));
+        return this.options.map(([label, hint], i) => i === cursor
+            ? `  ${t.accent("▸")} ${t.accent(t.bold(label.padEnd(labelW)))}  ${t.dim(hint)}`
+            : `    ${label.padEnd(labelW)}  ${t.dim(hint)}`);
+    }
+
+    // ---- input ----
+
+    /** Next key that no global shortcut consumed. Global: space, +/-, n (playlist), q. */
+    private async key(): Promise<Key> {
+        for (;;) {
+            const k = await this.input.getKey();
+            if (k.name === KEYS.SPACE) this.player.play_pause();
+            else if (k.ch === "+" || k.ch === "=") this.volume(VOL_STEP);
+            else if (k.ch === "-" || k.ch === "_") this.volume(-VOL_STEP);
+            else if (k.ch === "n" && this.skip) this.skip();
+            else if (k.ch === "q") this.quit();
+            else return k;
+            this.paint();
+        }
+    }
+
+    private volume(delta: number) {
+        this.player.volume = Math.min(100, Math.max(0, this.player.volume + delta));
+        this.setToast(`Volume ${this.player.volume}% (applies from the next song)`);
+    }
+
+    private seek(delta: number) {
+        if (this.player.state === PlayerState.Idle) return;
+        const max = this.player.duration;
+        let to = Math.max(0, this.player.position + delta);
+        if (max !== undefined) to = Math.min(to, Math.max(0, max - 1));
+        this.player.seek(to);
+    }
+
+    // ---- sub-screens ----
 
     private async prompt(label: string): Promise<string> {
-        console.clear();
-        process.stdout.write(label);
-        return this.input.getWord();
+        let text = "";
+        this.show({
+            crumb: "input",
+            body: () => [`  ${this.theme.accent(label)}`, "", `  ${this.theme.accent("›")} ${text}${this.theme.sel(" ")}`],
+            help: () => [["enter", "confirm"], ["esc", "cancel"], ["ctrl+u", "clear"]],
+        });
+        return this.input.getWord((w) => { text = w; this.paint(); });
     }
 
-    /** Vertical list. Returns the chosen index, or undefined on escape / empty list. */
-    private async select(title: string, items: string[]): Promise<number | undefined> {
-        if (!items.length) return undefined;
+    /** Scrollable vertical list. Returns the chosen index, or undefined on escape. `onEnter` keeps the list open instead. */
+    private async select(title: string, items: string[], onEnter?: (i: number) => void): Promise<number | undefined> {
+        const t = this.theme;
         let cursor = 0;
+        let top = 0;
         for (;;) {
-            console.clear();
-            process.stdout.write(`<------------------ ${title} ------------------>\n`);
-            items.forEach((item, i) => process.stdout.write(`${i === cursor ? "> " : ""}${item}\n`));
-            switch ((await this.input.getKey()).name) {
-                case KEYS.UP:
-                    cursor = Math.max(0, cursor - 1);
-                    break;
-                case KEYS.DOWN:
-                    cursor = Math.min(items.length - 1, cursor + 1);
-                    break;
+            this.show({
+                crumb: title,
+                body: () => {
+                    const h = Math.max(1, bodyRows(process.stdout.rows || 24) - 2);
+                    if (cursor < top) top = cursor;
+                    if (cursor >= top + h) top = cursor - h + 1;
+                    top = Math.max(0, Math.min(top, Math.max(0, items.length - h)));
+                    const cols = process.stdout.columns || 80;
+                    const more = items.length > h ? `  ${top + 1}-${Math.min(items.length, top + h)} of ${items.length}` : "";
+                    const lines = [`  ${t.dim(`${items.length} ${items.length === 1 ? "item" : "items"}${more}`)}`, ""];
+                    if (!items.length) lines.push(`  ${t.dim("(empty)")}`);
+                    items.slice(top, top + h).forEach((item, j) => {
+                        const i = top + j;
+                        const text = truncate(item, Math.max(1, cols - 6));
+                        lines.push(i === cursor ? `  ${t.accent("▸")} ${t.accent(t.bold(text))}` : `    ${text}`);
+                    });
+                    return lines;
+                },
+                help: () => {
+                    const h: Help = [["↑↓", "move"], ["enter", onEnter ? "play" : "choose"]];
+                    if (items.length > 10) h.push(["pgup/pgdn", "page"]);
+                    h.push(["space", "play/pause"], ["esc", "back"], ["q", "quit"]);
+                    return h;
+                },
+            });
+            const page = Math.max(1, bodyRows(process.stdout.rows || 24) - 3);
+            switch ((await this.key()).name) {
+                case KEYS.UP: cursor = Math.max(0, cursor - 1); break;
+                case KEYS.DOWN: cursor = Math.min(items.length - 1, cursor + 1); break;
+                case KEYS.PAGEUP: cursor = Math.max(0, cursor - page); break;
+                case KEYS.PAGEDOWN: cursor = Math.min(items.length - 1, cursor + page); break;
+                case KEYS.HOME: cursor = 0; break;
+                case KEYS.END: cursor = Math.max(0, items.length - 1); break;
                 case KEYS.ENTER:
-                    return cursor;
-                case KEYS.ESCAPE:
-                    return undefined;
+                    if (!items.length) break;
+                    if (!onEnter) return cursor;
+                    onEnter(cursor);
+                    break;
+                case KEYS.ESCAPE: return undefined;
             }
         }
     }
@@ -99,7 +265,7 @@ export class Menu {
     private async pickPlaylist(title: string): Promise<string | undefined> {
         const playlists = this.playlist.ListPlaylists();
         if (!playlists.length) {
-            this.status = "No playlists yet. Use Create Playlist first.";
+            this.setToast("No playlists yet. Use Create Playlist first.", "error");
             return undefined;
         }
         const i = await this.select(title, playlists);
@@ -107,60 +273,51 @@ export class Menu {
     }
 
     private async playSong() {
-        const song = await this.prompt("Enter the name of the song: ");
+        const song = await this.prompt("Which song?");
         if (!song) return;
+        this.skip = undefined;
         this.start(song, this.player.searchAndPlay(song, () => this.finished()));
     }
 
     // Tracks one in-flight start; a newer song replacing it makes its error irrelevant.
     private start(label: string, started: Promise<void>) {
         this.nowPlaying = label;
+        this.paint();
         started.catch((e: Error) => {
             if (this.nowPlaying !== label) return;
             this.nowPlaying = "";
-            this.status = `Error: ${e.message}`;
-            this.refresh();
+            this.skip = undefined;
+            this.setToast(`Error: ${e.message}`, "error");
         });
     }
 
     private finished() {
         this.nowPlaying = "";
-        this.refresh();
-    }
-
-    private async volume() {
-        for (;;) {
-            const v = this.player.volume;
-            console.clear();
-            process.stdout.write(`Volume  <${"|".repeat(v / 10)}${" ".repeat(10 - v / 10)}> ${v}%\n`);
-            process.stdout.write("left/right to change (applies from the next song), enter to go back\n");
-            switch ((await this.input.getKey()).name) {
-                case KEYS.LEFT:
-                    this.player.volume = Math.max(0, v - 10);
-                    break;
-                case KEYS.RIGHT:
-                    this.player.volume = Math.min(100, v + 10);
-                    break;
-                case KEYS.ENTER:
-                case KEYS.ESCAPE:
-                    return;
-            }
-        }
+        this.skip = undefined;
+        this.paint();
     }
 
     private async listPlaylists() {
         const name = await this.pickPlaylist("Playlists");
         if (!name) return;
         const songs = this.playlist.GetSongs(name);
-        console.clear();
-        process.stdout.write(`${name} (${songs.length} songs)\n\n${songs.map((s, i) => `${i + 1}. ${s.name}`).join("\n")}\n\nPress any key...`);
-        await this.input.getKey();
+        await this.select(`${name} · ${songs.length} songs`,
+            songs.map((s, i) => `${String(i + 1).padStart(2)}. ${s.name}`),
+            (i) => {
+                this.skip = undefined;
+                this.startSong(songs[i], () => this.finished());
+            });
     }
 
     private async createPlaylist() {
-        const name = await this.prompt("Name of the new playlist: ");
+        const name = await this.prompt("Name of the new playlist?");
         if (!name) return;
-        this.status = this.playlist.CreatePlaylist(name) ? `Playlist "${name}" created` : `Playlist "${name}" already exists`;
+        this.setToast(this.playlist.CreatePlaylist(name) ? `Playlist "${name}" created` : `Playlist "${name}" already exists`);
+    }
+
+    private startSong(song: { name: string; link?: string }, next: () => void) {
+        const id = song.link?.split("v=")[1];
+        this.start(song.name, id ? this.player.playId(id, next) : this.player.searchAndPlay(song.name, next));
     }
 
     private async playPlaylist() {
@@ -168,26 +325,35 @@ export class Menu {
         if (!name) return;
         const songs = this.playlist.GetSongs(name);
         if (!songs.length) {
-            this.status = `Playlist "${name}" is empty`;
+            this.setToast(`Playlist "${name}" is empty`, "error");
             return;
         }
         const playAt = (i: number) => {
             if (i >= songs.length) return this.finished();
-            const next = () => playAt(i + 1);
-            const { name: label, link } = songs[i];
-            const id = link?.split("v=")[1];
-            this.start(label, id ? this.player.playId(id, next) : this.player.searchAndPlay(label, next));
+            this.skip = () => playAt(i + 1);
+            this.startSong(songs[i], () => playAt(i + 1));
         };
         playAt(0);
+        this.setToast(`Playing "${name}" (${songs.length} songs)`);
     }
 
     private async addSong() {
         const name = await this.pickPlaylist("Select playlist");
         if (!name) return;
-        const song = await this.prompt("Enter the name of the song: ");
+        const song = await this.prompt(`Song to add to ${name}?`);
         if (!song) return;
-        this.status = `Adding "${song}"...`;
-        process.stdout.write(this.status);
-        this.status = (await this.playlist.AddSong(name, song)) ? `"${song}" added to ${name}` : `"${song}" is already in ${name}`;
+        // busy screen with a spinner; keys stay queued in Input and are read afterwards
+        this.show({
+            crumb: "adding",
+            body: () => [`  ${this.theme.accent(spinner(Date.now() / 100))} Adding ${this.theme.bold(truncate(`"${song}"`, 60))}...`],
+            help: () => [["ctrl+c", "quit"]],
+        });
+        const busy = setInterval(this.paint, 100);
+        try {
+            const added = await this.playlist.AddSong(name, song);
+            this.setToast(added ? `"${song}" added to ${name}` : `"${song}" is already in ${name}`);
+        } finally {
+            clearInterval(busy);
+        }
     }
 }
