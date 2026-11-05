@@ -1,7 +1,8 @@
-import { ChildProcess, execFile, spawn, spawnSync } from 'child_process';
+import { ChildProcess, spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { appDir } from './paths';
+import { Fetcher, Track } from './fetcher';
 
 export enum PlayerState {
     Idle = 0,
@@ -15,10 +16,6 @@ const canStop = !win; // SIGSTOP/SIGCONT unavailable on Windows: pause falls bac
 
 function bin(name: string): string {
     return path.join(resourcesDir, win && !name.endsWith('.exe') ? name + '.exe' : name);
-}
-
-function ytDlpName(): string {
-    return process.platform === 'darwin' ? 'yt-dlp_macos' : win ? 'yt-dlp.exe' : 'yt-dlp_linux';
 }
 
 // SIGTERM stays pending on a stopped process, so always follow with SIGCONT.
@@ -35,19 +32,11 @@ function probeDuration(file: string): number | undefined {
     return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : undefined;
 }
 
-function run(file: string, args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-        execFile(file, args, { maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-            if (err) reject(new Error(`${path.basename(file)} failed: ${String(stderr).trim() || err.message}`));
-            else resolve(String(stdout));
-        });
-    });
-}
-
 export class Player {
     private readonly dir = path.join(appDir, 'temp');
     private readonly ytUrlPrefix = 'https://www.youtube.com/watch?v=';
     private readonly onChange: () => void;
+    private readonly fetcher = new Fetcher();
 
     // ffplay's CLI only sets startup volume, so changes apply on the next launch/seek.
     public volume = 100;
@@ -94,51 +83,53 @@ export class Player {
         process.on('exit', () => killProc(this.proc));
     }
 
-    // Drop cached wavs not touched for `days` days (temp/ otherwise grows forever).
+    // Drop cached audio not touched for `days` days (temp/ otherwise grows forever).
     private pruneCache(days: number): void {
         const cutoff = Date.now() - days * 86_400_000;
-        for (const f of fs.readdirSync(this.dir)) {
-            const p = path.join(this.dir, f);
-            if (f.endsWith('.wav') && fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+        for (const dir of [this.dir, path.join(this.dir, 'audio')]) {
+            if (!fs.existsSync(dir)) continue;
+            for (const f of fs.readdirSync(dir)) {
+                const p = path.join(dir, f);
+                if (/\.(wav|m4a|webm|opus|mp4)$/.test(f) && fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+            }
         }
     }
 
     public async searchId(keyword: string): Promise<string> {
-        const out = await run(bin(ytDlpName()), [`ytsearch:${keyword}`, '--skip-download', '--get-id']);
-        const id = out.trim().split('\n')[0].trim();
-        if (!id) throw new Error(`No results for "${keyword}"`);
-        return id;
+        return (await this.fetcher.resolve(keyword)).id;
     }
 
     public async searchUrl(keyword: string): Promise<string> {
-        return this.ytUrlPrefix + (await this.searchId(keyword));
+        return (await this.fetcher.resolve(keyword)).webUrl;
     }
 
     public async searchAndPlay(keyword: string, onFinish: () => void): Promise<void> {
         const req = ++this.reqId;
-        const id = await this.searchId(keyword);
+        const track = await this.fetcher.resolve(keyword);
         if (req !== this.reqId) return;
-        await this.fetchAndPlay(id, onFinish, req);
+        await this.playTrack(track, onFinish, req);
     }
 
     public async playId(id: string, onFinish: () => void): Promise<void> {
-        await this.fetchAndPlay(id, onFinish, ++this.reqId);
+        await this.playTrack({ id, title: id, webUrl: this.ytUrlPrefix + id }, onFinish, ++this.reqId);
     }
 
-    private async fetchAndPlay(id: string, onFinish: () => void, req: number): Promise<void> {
-        const wav = path.join(this.dir, id + '.wav');
-        if (!fs.existsSync(wav)) {
-            await run(bin(ytDlpName()), [
-                '-x', '--audio-format', 'wav',
-                '--ffmpeg-location', resourcesDir,
-                '--no-playlist',
-                '-o', path.join(this.dir, id + '.%(ext)s'),
-                this.ytUrlPrefix + id,
-            ]);
-            if (req !== this.reqId) return;
-            if (!fs.existsSync(wav)) throw new Error(`Download finished but ${wav} is missing`);
+    // Cached file > direct stream (sound in ~1s, file caches in the background) > download first.
+    private async playTrack(track: Track, onFinish: () => void, req: number): Promise<void> {
+        const opts = { durationSec: track.durationSec };
+        const cached = this.fetcher.cachedFile(track);
+        if (cached) return this.play(cached, onFinish, opts);
+        if (track.streamUrl) {
+            this.fetcher.prefetch(track);
+            const t0 = Date.now();
+            // A stream that dies right away (expired URL, network) must not look like a finished song.
+            return this.play(track.streamUrl, () => {
+                if (Date.now() - t0 > 3000 || (track.durationSec ?? Infinity) <= 5) return onFinish();
+                this.fetcher.ensureFile(track).then((f) => this.play(f, onFinish, opts), onFinish);
+            }, opts);
         }
-        this.play(wav, onFinish);
+        const file = await this.fetcher.ensureFile(track);
+        if (req === this.reqId) this.play(file, onFinish, opts);
     }
 
     /** `source` is a local path or an http(s) URL (ffplay has no reconnect option, so streams don't auto-reconnect). */
