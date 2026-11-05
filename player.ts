@@ -68,6 +68,14 @@ export class Player {
         const req = ++this.reqId;
         const id = await this.searchId(keyword);
         if (req !== this.reqId) return;
+        await this.fetchAndPlay(id, onFinish, req);
+    }
+
+    public async playId(id: string, onFinish: () => void): Promise<void> {
+        await this.fetchAndPlay(id, onFinish, ++this.reqId);
+    }
+
+    private async fetchAndPlay(id: string, onFinish: () => void, req: number): Promise<void> {
         const wav = path.join(this.dir, id + '.wav');
         if (!fs.existsSync(wav)) {
             await run(bin(ytDlpName()), [

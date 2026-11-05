@@ -72,8 +72,8 @@ export class Playlist {
         return true;
     }
 
-    public PlayPlaylist(playlistName: string){
-
+    public GetSongs(playlistName: string): ISong[] {
+        return this.load(playlistName).songs;
     }
 
 }

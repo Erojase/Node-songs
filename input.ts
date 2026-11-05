@@ -1,54 +1,66 @@
+import readline from "readline";
 import { KEYS } from "./keys";
 
-var keypress = require('keypress');
+export interface Key {
+    name: string; // readline key name ("left", "return", "a", ...), "" when unnamed
+    ch: string;   // printable character, "" for non-printable keys
+}
 
 export class Input {
 
-    private stdin: NodeJS.ReadStream & {
-        fd: 0;
-    }
+    // keystrokes that arrive while nobody is waiting (fast typing, paste) are queued, not dropped
+    private queue: Key[] = [];
+    private waiter: ((k: Key) => void) | undefined;
 
-    constructor() {
-        keypress(process.stdin);
-        this.stdin = process.stdin;
-        this.stdin.setRawMode(true);
-        this.stdin.resume();
-        this.stdin.setEncoding('utf8');
-    }
-
-    public async getCharacter() {
-        return new Promise<string>((resolve, reject) => {
-            process.stdin.once('keypress', function (ch, key) {
-                if (key && key.ctrl && key.name == 'c') {
-                    process.exit();
-                }
-                resolve(key.name);
-                return;
-            });
+    /** Puts the terminal in raw mode. Call once, explicitly: needs an interactive TTY. */
+    public init() {
+        const stdin = process.stdin;
+        if (!stdin.isTTY) throw new Error("An interactive terminal is required");
+        readline.emitKeypressEvents(stdin);
+        stdin.setRawMode(true);
+        stdin.resume();
+        stdin.on("keypress", (ch: string | undefined, key: readline.Key | undefined) => {
+            if (key?.ctrl && key.name === "c") process.exit();
+            const printable = !!ch && ch.length === 1 && ch >= " " && !key?.ctrl && !key?.meta;
+            this.push({ name: key?.name ?? "", ch: printable ? ch! : "" });
         });
+        process.on("exit", () => stdin.isTTY && stdin.setRawMode(false));
     }
 
-    public async getWord() {
+    private push(k: Key) {
+        if (this.waiter) {
+            const w = this.waiter;
+            this.waiter = undefined;
+            w(k);
+        } else {
+            this.queue.push(k);
+        }
+    }
+
+    public getKey(): Promise<Key> {
+        const k = this.queue.shift();
+        if (k) return Promise.resolve(k);
+        return new Promise((resolve) => { this.waiter = resolve; });
+    }
+
+    /** Reads a line, echoing as typed. Escape cancels and returns "". */
+    public async getWord(): Promise<string> {
         let word = "";
-        let exit = false;
-        return new Promise<string>(async (resolve, reject) => {
-            while (!exit) {
-                let char = await this.getCharacter();              
-                if (char == "return") {
-                    exit = true;
-                }else if (char == "backspace") {
-                    word = word.substring(0, word.length-1);
-                } else if (char == "space") {
-                    word += " ";
-                    process.stdout.write(" ");
-                } else {
-                    word += char;
-                    process.stdout.write(char);
+        for (;;) {
+            const { name, ch } = await this.getKey();
+            if (name === KEYS.ENTER || name === "enter") break;
+            if (name === KEYS.ESCAPE) { word = ""; break; }
+            if (name === "backspace") {
+                if (word) {
+                    word = word.slice(0, -1);
+                    process.stdout.write("\b \b");
                 }
+            } else if (ch) {
+                word += ch;
+                process.stdout.write(ch);
             }
-            process.stdout.write("\n");
-            resolve(word);
-            return;
-        });
+        }
+        process.stdout.write("\n");
+        return word.trim();
     }
 }
