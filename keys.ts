@@ -4,6 +4,12 @@ export const KEYS = {
     RIGHT: "right",
     UP: "up",
     DOWN: "down",
+    PAGEUP: "pageup",
+    PAGEDOWN: "pagedown",
+    HOME: "home",
+    END: "end",
     ENTER: "return",
     ESCAPE: "escape",
+    SPACE: "space",
+    BACKSPACE: "backspace",
 } as const;
