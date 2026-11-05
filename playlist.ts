@@ -19,6 +19,12 @@ export function safeName(name: string): string {
     return n;
 }
 
+export function parseSongList(text: string): string[] {
+    const seen = new Set<string>();
+    return text.split(/\r?\n/).map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#") && !seen.has(l.toLowerCase()) && !!seen.add(l.toLowerCase()));
+}
+
 export class Playlist {
 
     private readonly dir: string;
@@ -47,11 +53,18 @@ export class Playlist {
         return data as IPlaylist;
     }
 
+    // write-then-rename so a crash never leaves a half-written playlist
+    private save(name: string, list: IPlaylist): void {
+        const file = this.file(name);
+        fs.writeFileSync(file + ".tmp", JSON.stringify(list));
+        fs.renameSync(file + ".tmp", file);
+    }
+
     public CreatePlaylist(name: string): boolean {
         const file = this.file(name);
         if (fs.existsSync(file)) return false;
         const playlist: IPlaylist = { name: safeName(name), songs: [] };
-        fs.writeFileSync(file, JSON.stringify(playlist));
+        this.save(name, playlist);
         return true;
     }
 
@@ -63,18 +76,75 @@ export class Playlist {
     }
 
     public async AddSong(playlistName: string, song: string): Promise<boolean> {
-        const file = this.file(playlistName); // validate before any side effect
+        this.file(playlistName); // validate before any side effect
         this.CreatePlaylist(playlistName);
         const list = this.load(playlistName);
         if (list.songs.some((s) => s.name.toLowerCase() === song.toLowerCase())) return false;
         const url = await this.player.searchUrl(song);
         list.songs.push({ name: song, link: url });
-        fs.writeFileSync(file, JSON.stringify(list));
+        this.save(playlistName, list);
         return true;
     }
 
     public GetSongs(playlistName: string): ISong[] {
         return this.load(playlistName).songs;
+    }
+
+    public RemoveSong(playlistName: string, index: number): boolean {
+        const list = this.load(playlistName);
+        if (!Number.isInteger(index) || index < 0 || index >= list.songs.length) return false;
+        list.songs.splice(index, 1);
+        this.save(playlistName, list);
+        return true;
+    }
+
+    public MoveSong(playlistName: string, from: number, to: number): boolean {
+        const list = this.load(playlistName);
+        const ok = (i: number) => Number.isInteger(i) && i >= 0 && i < list.songs.length;
+        if (!ok(from) || !ok(to)) return false;
+        list.songs.splice(to, 0, ...list.songs.splice(from, 1));
+        this.save(playlistName, list);
+        return true;
+    }
+
+    public RenamePlaylist(oldName: string, next: string): boolean {
+        const from = this.file(oldName);
+        const to = this.file(next);
+        if (!fs.existsSync(from) || fs.existsSync(to)) return false;
+        const list = this.load(oldName);
+        list.name = safeName(next);
+        this.save(next, list);
+        fs.unlinkSync(from);
+        return true;
+    }
+
+    public DeletePlaylist(name: string): boolean {
+        const file = this.file(name);
+        if (!fs.existsSync(file)) return false;
+        fs.unlinkSync(file);
+        return true;
+    }
+
+    public Shuffled(playlistName: string, rng: () => number = Math.random): ISong[] {
+        const a = this.load(playlistName).songs.slice();
+        for (let i = a.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            [a[i], a[j]] = [a[j], a[i]];
+        }
+        return a;
+    }
+
+    public async ImportSongs(playlistName: string, names: string[]):
+        Promise<{ added: number; skipped: number; failed: { name: string; error: string }[] }> {
+        const res = { added: 0, skipped: 0, failed: [] as { name: string; error: string }[] };
+        for (const name of names) {
+            try {
+                if (await this.AddSong(playlistName, name)) res.added++; else res.skipped++;
+            } catch (e) {
+                res.failed.push({ name, error: e instanceof Error ? e.message : String(e) });
+            }
+        }
+        return res;
     }
 
 }

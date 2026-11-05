@@ -2,7 +2,7 @@ import assert from "assert";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Playlist } from "../playlist";
+import { Playlist, parseSongList } from "../playlist";
 import type { Player } from "../player";
 
 (async () => {
@@ -40,6 +40,50 @@ import type { Player } from "../player";
     const snap = read("rock");
     await assert.rejects(failing.AddSong("rock", "other"), /boom/);
     assert.strictEqual(read("rock"), snap);
+
+    // new methods
+    const titles = (n: string) => p.GetSongs(n).map((s) => s.name).join(",");
+    for (const s of ["B", "C", "D"]) await p.AddSong("rock", s);
+    assert.strictEqual(titles("rock"), "Song A,B,C,D");
+    for (const [f, t] of [[-1, 0], [0, 4], [1.5, 0], [NaN, 0]]) assert.strictEqual(p.MoveSong("rock", f, t), false);
+    for (const i of [-1, 4, 0.5]) assert.strictEqual(p.RemoveSong("rock", i), false);
+    assert.strictEqual(titles("rock"), "Song A,B,C,D");
+    assert.strictEqual(p.MoveSong("rock", 0, 2), true);
+    assert.strictEqual(titles("rock"), "B,C,Song A,D");
+    assert.strictEqual(p.RemoveSong("rock", 1), true);
+    assert.strictEqual(titles("rock"), "B,Song A,D");
+    assert.ok(!fs.readdirSync(dir).some((f) => f.endsWith(".tmp")));
+
+    const order = read("rock");
+    const seq = [0.9, 0.1]; let k = 0;
+    const rng = () => seq[k++ % 2];
+    const a1 = p.Shuffled("rock", rng).map((s) => s.name);
+    k = 0;
+    assert.deepStrictEqual(p.Shuffled("rock", rng).map((s) => s.name), a1);
+    assert.deepStrictEqual([...a1].sort(), ["B", "D", "Song A"]);
+    assert.strictEqual(read("rock"), order);
+    assert.strictEqual(p.Shuffled("rock").length, 3);
+
+    assert.strictEqual(p.RenamePlaylist("rock", "fresh"), false);
+    assert.strictEqual(p.RenamePlaylist("nope", "zzz"), false);
+    for (const bad of ["../x", "a/b"]) {
+        assert.throws(() => p.RenamePlaylist("rock", bad), /Invalid playlist name/);
+        assert.throws(() => p.RenamePlaylist(bad, "zzz"), /Invalid playlist name/);
+        assert.throws(() => p.DeletePlaylist(bad), /Invalid playlist name/);
+    }
+    assert.strictEqual(p.RenamePlaylist("rock", "metal"), true);
+    assert.strictEqual(JSON.parse(read("metal")).name, "metal");
+    assert.ok(!p.ListPlaylists().includes("rock"));
+    assert.strictEqual(titles("metal"), "B,Song A,D");
+    assert.strictEqual(p.DeletePlaylist("metal"), true);
+    assert.strictEqual(p.DeletePlaylist("metal"), false);
+
+    assert.deepStrictEqual(parseSongList(" a \n\n# c\nA\nb\r\n"), ["a", "b"]);
+    const flaky = new Playlist({ searchUrl: async (k: string) => { if (k === "bad") throw new Error("nope"); return "u"; } } as unknown as Player, dir);
+    const r = await flaky.ImportSongs("imp", ["x", "bad", "y", "x"]);
+    assert.deepStrictEqual(r, { added: 2, skipped: 1, failed: [{ name: "bad", error: "nope" }] });
+    assert.strictEqual(flaky.GetSongs("imp").length, 2);
+    assert.ok(!fs.readdirSync(dir).some((f) => f.endsWith(".tmp")));
 
     fs.rmSync(root, { recursive: true });
     console.log("playlist-check OK");
