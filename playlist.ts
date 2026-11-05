@@ -1,6 +1,6 @@
 import path from "path";
 import fs from 'fs';
-import { Player} from './player.ts';
+import { Player} from './player';
 
 export interface IPlaylist{
     name: string;
