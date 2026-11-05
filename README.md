@@ -1,0 +1,40 @@
+# Soundbound
+
+Terminal music player. Type a song name, it searches YouTube, downloads the audio as wav (cached in `temp/`) and plays it with ffplay. Playlists are JSON files in `playlists/`.
+
+## Setup (macOS)
+
+```sh
+bash utils/resourceProvision.sh   # downloads yt-dlp, ffmpeg, ffplay into resources/ (sha256-verified)
+npm install
+npm start
+```
+
+The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
+
+## Controls
+
+- Main menu: left/right to move, enter to select.
+- Lists: up/down, enter to choose, escape to go back.
+- Text prompts: enter confirms, escape cancels.
+- Play/pause media key works globally. macOS needs the terminal app to be allowed under
+  System Settings → Privacy & Security → Accessibility (and Input Monitoring); without it the key is ignored and the rest still works.
+- Volume changes apply from the next song.
+
+## Scripts
+
+| Command | What it does |
+|---|---|
+| `npm start` | run the app |
+| `npm run typecheck` | `tsc --noEmit` (strict) |
+| `npm run build` | bundle + package a macOS binary into `dist/` (copies `resources/` next to it) |
+| `npx tsx scripts/<name>-check.ts` | `player`, `playlist`, `input` self-checks (`player` needs `resources/`) |
+
+## Layout
+
+`index.ts` wiring · `menu.ts` UI · `input.ts` keyboard · `player.ts` yt-dlp + ffplay · `playlist.ts` playlist storage · `keys.ts` key names
+
+## Notes
+
+Downloading from YouTube may violate its Terms of Service. Use for content you are allowed to download.
+Cached wavs older than 30 days are deleted at startup.

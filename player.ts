@@ -1,6 +1,7 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { appDir } from './paths';
 
 export enum PlayerState {
     Idle = 0,
@@ -8,7 +9,7 @@ export enum PlayerState {
     Playing = 2
 }
 
-const resourcesDir = path.resolve(__dirname, 'resources');
+const resourcesDir = path.join(appDir, 'resources');
 const win = process.platform === 'win32';
 
 function bin(name: string): string {
@@ -29,7 +30,7 @@ function run(file: string, args: string[]): Promise<string> {
 }
 
 export class Player {
-    private readonly dir = path.resolve(__dirname, 'temp');
+    private readonly dir = path.join(appDir, 'temp');
     private readonly ytUrlPrefix = 'https://www.youtube.com/watch?v=';
     private readonly onChange: () => void;
 
@@ -50,7 +51,17 @@ export class Player {
     constructor(opts?: { onChange?: () => void }) {
         this.onChange = opts?.onChange ?? (() => {});
         fs.mkdirSync(this.dir, { recursive: true });
+        this.pruneCache(30);
         process.on('exit', () => this.proc?.kill());
+    }
+
+    // Drop cached wavs not touched for `days` days (temp/ otherwise grows forever).
+    private pruneCache(days: number): void {
+        const cutoff = Date.now() - days * 86_400_000;
+        for (const f of fs.readdirSync(this.dir)) {
+            const p = path.join(this.dir, f);
+            if (f.endsWith('.wav') && fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+        }
     }
 
     public async searchId(keyword: string): Promise<string> {

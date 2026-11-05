@@ -1,5 +1,6 @@
 import path from "path";
 import fs from "fs";
+import { appDir } from "./paths";
 import type { Player } from "./player";
 
 export interface IPlaylist{
@@ -24,7 +25,7 @@ export class Playlist {
 
     private player: Player;
 
-    constructor(player: Player, dir: string = path.resolve(__dirname, "playlists")) {
+    constructor(player: Player, dir: string = path.join(appDir, "playlists")) {
         this.dir = dir;
         fs.mkdirSync(this.dir, { recursive: true });
         this.player = player;
