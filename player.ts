@@ -48,6 +48,23 @@ export class Player {
         return this.playerState;
     }
 
+    /** Seconds into the current song (frozen while paused, 0 when idle). */
+    public get position(): number {
+        if (this.playerState === PlayerState.Playing) return Date.now() / 1000 - this.startTime;
+        return this.playerState === PlayerState.Paused ? this.currentTime : 0;
+    }
+
+    /** Length of the current song in seconds, when known. */
+    public get duration(): number | undefined {
+        return undefined; // ponytail: filled in by the engine rewrite
+    }
+
+    /** Jump to an absolute position in seconds. */
+    public seek(seconds: number): void {
+        if (this.playerState === PlayerState.Idle) return;
+        this.launch(Math.max(0, seconds)); // ponytail: respawns ffplay; engine rewrite may do better
+    }
+
     constructor(opts?: { onChange?: () => void }) {
         this.onChange = opts?.onChange ?? (() => {});
         fs.mkdirSync(this.dir, { recursive: true });
