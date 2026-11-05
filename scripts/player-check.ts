@@ -10,26 +10,65 @@ const root = path.resolve(__dirname, '..');
 const ff = path.join(root, 'resources', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'player-check-'));
 const wav = path.join(tmp, 'sine.wav');
+const long = path.join(tmp, 'long.wav');
 const player = new Player();
 player.volume = 0;
 
+const stat = (file: string) => {
+    const pid = execFileSync('pgrep', ['-n', '-f', file]).toString().trim();
+    return execFileSync('ps', ['-o', 'stat=', '-p', pid]).toString().trim();
+};
+
 async function main() {
     execFileSync(ff, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', wav]);
+    execFileSync(ff, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=10', long]);
 
     let finished = 0;
     player.play(wav, () => finished++);
     assert.strictEqual(player.state, PlayerState.Playing);
+    assert.ok(Math.abs((player.duration ?? 0) - 3) < 0.1, 'duration probe');
     await sleep(700);
     player.pause();
     assert.strictEqual(player.state, PlayerState.Paused);
-    await sleep(500);
-    assert.strictEqual(finished, 0, 'onFinish fired on pause');
+    if (process.platform !== 'win32') assert.ok(stat(wav).startsWith('T'), 'ffplay should be stopped (T)');
+    const frozen = player.position;
+    await sleep(700);
+    assert.strictEqual(player.position, frozen, 'position drifted while paused');
     player.resume();
-    assert.strictEqual(player.state, PlayerState.Playing);
+    if (process.platform !== 'win32') assert.ok(!stat(wav).startsWith('T'), 'ffplay should be running');
+    await sleep(300);
+    assert.ok(player.position > frozen + 0.2, 'position should advance after resume');
+    assert.strictEqual(finished, 0, 'onFinish fired on pause');
     for (let i = 0; i < 60 && player.state !== PlayerState.Idle; i++) await sleep(100);
     assert.strictEqual(player.state, PlayerState.Idle);
     await sleep(200);
     assert.strictEqual(finished, 1, 'onFinish should fire exactly once');
+
+    // exact position over 3 pause/resume cycles
+    player.play(long, () => {});
+    const t0 = Date.now();
+    for (let i = 0; i < 3; i++) {
+        await sleep(300);
+        player.pause();
+        await sleep(200);
+        player.resume();
+    }
+    await sleep(200);
+    const expect = (Date.now() - t0 - 600) / 1000;
+    assert.ok(Math.abs(player.position - expect) < 0.3, `position ${player.position} vs ${expect}`);
+
+    // seek while paused stays paused
+    player.pause();
+    player.seek(5);
+    assert.strictEqual(player.state, PlayerState.Paused);
+    assert.ok(Math.abs(player.position - 5) < 0.01, 'seek updates position');
+    if (process.platform !== 'win32') assert.ok(stat(long).startsWith('T'), 'seek while paused stays stopped');
+    player.seek(999);
+    assert.ok(Math.abs(player.position - 10) < 0.2, 'seek clamps to duration');
+    player.seek(8);
+    player.resume();
+    assert.strictEqual(player.state, PlayerState.Playing);
+    assert.ok(player.position >= 8);
 
     let a = 0, b = 0;
     player.play(wav, () => a++);

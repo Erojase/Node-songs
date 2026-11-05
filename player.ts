@@ -1,4 +1,4 @@
-import { ChildProcess, execFile, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { appDir } from './paths';
@@ -11,6 +11,7 @@ export enum PlayerState {
 
 const resourcesDir = path.join(appDir, 'resources');
 const win = process.platform === 'win32';
+const canStop = !win; // SIGSTOP/SIGCONT unavailable on Windows: pause falls back to kill+respawn
 
 function bin(name: string): string {
     return path.join(resourcesDir, win && !name.endsWith('.exe') ? name + '.exe' : name);
@@ -18,6 +19,20 @@ function bin(name: string): string {
 
 function ytDlpName(): string {
     return process.platform === 'darwin' ? 'yt-dlp_macos' : win ? 'yt-dlp.exe' : 'yt-dlp_linux';
+}
+
+// SIGTERM stays pending on a stopped process, so always follow with SIGCONT.
+function killProc(p: ChildProcess | undefined): void {
+    if (!p) return;
+    p.kill();
+    if (canStop) p.kill('SIGCONT');
+}
+
+// Parse "Duration: hh:mm:ss.xx" from `ffmpeg -i` stderr (cheap, no ffprobe needed).
+function probeDuration(file: string): number | undefined {
+    const err = String(spawnSync(bin('ffmpeg'), ['-hide_banner', '-i', file]).stderr);
+    const m = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(err);
+    return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : undefined;
 }
 
 function run(file: string, args: string[]): Promise<string> {
@@ -34,10 +49,13 @@ export class Player {
     private readonly ytUrlPrefix = 'https://www.youtube.com/watch?v=';
     private readonly onChange: () => void;
 
+    // ffplay's CLI only sets startup volume, so changes apply on the next launch/seek.
     public volume = 100;
 
-    private startTime = 0;
-    private currentTime = 0;
+    // While playing: position = basePos + (now - wallStart). Frozen at basePos while paused.
+    private basePos = 0;
+    private wallStart = 0;
+    private durationSec: number | undefined = undefined;
     private proc: ChildProcess | undefined = undefined;
     private playerState = PlayerState.Idle;
     private currentSongPath = '';
@@ -50,26 +68,30 @@ export class Player {
 
     /** Seconds into the current song (frozen while paused, 0 when idle). */
     public get position(): number {
-        if (this.playerState === PlayerState.Playing) return Date.now() / 1000 - this.startTime;
-        return this.playerState === PlayerState.Paused ? this.currentTime : 0;
+        if (this.playerState === PlayerState.Playing) return this.basePos + Date.now() / 1000 - this.wallStart;
+        return this.playerState === PlayerState.Paused ? this.basePos : 0;
     }
 
     /** Length of the current song in seconds, when known. */
     public get duration(): number | undefined {
-        return undefined; // ponytail: filled in by the engine rewrite
+        return this.playerState === PlayerState.Idle ? undefined : this.durationSec;
     }
 
-    /** Jump to an absolute position in seconds. */
+    /** Jump to an absolute position in seconds; keeps paused/playing state. */
     public seek(seconds: number): void {
         if (this.playerState === PlayerState.Idle) return;
-        this.launch(Math.max(0, seconds)); // ponytail: respawns ffplay; engine rewrite may do better
+        let t = Math.max(0, seconds);
+        if (this.durationSec !== undefined) t = Math.min(t, this.durationSec);
+        const paused = this.playerState === PlayerState.Paused;
+        if (paused && !canStop) { this.basePos = t; this.onChange(); return; } // Windows: resume() spawns at basePos
+        this.launch(t, paused);
     }
 
     constructor(opts?: { onChange?: () => void }) {
         this.onChange = opts?.onChange ?? (() => {});
         fs.mkdirSync(this.dir, { recursive: true });
         this.pruneCache(30);
-        process.on('exit', () => this.proc?.kill());
+        process.on('exit', () => killProc(this.proc));
     }
 
     // Drop cached wavs not touched for `days` days (temp/ otherwise grows forever).
@@ -119,11 +141,13 @@ export class Player {
         this.play(wav, onFinish);
     }
 
-    public play(filePath: string, onFinish: () => void): void {
+    /** `source` is a local path or an http(s) URL (ffplay has no reconnect option, so streams don't auto-reconnect). */
+    public play(source: string, onFinish: () => void, opts?: { startAt?: number; durationSec?: number }): void {
         this.reqId++; // invalidate any in-flight searchAndPlay
-        this.currentSongPath = filePath;
+        this.currentSongPath = source;
         this.finishCallback = onFinish;
-        this.launch(0);
+        this.durationSec = opts?.durationSec ?? (/^https?:\/\//i.test(source) ? undefined : probeDuration(source));
+        this.launch(Math.max(0, opts?.startAt ?? 0), false);
     }
 
     public play_pause(): void {
@@ -133,24 +157,29 @@ export class Player {
 
     public pause(): void {
         if (this.playerState !== PlayerState.Playing) return;
-        this.currentTime = Date.now() / 1000 - this.startTime;
-        this.stopProc();
+        this.basePos = this.position;
+        if (canStop && this.proc) this.proc.kill('SIGSTOP');
+        else this.stopProc(); // Windows: kill, resume respawns at basePos
         this.setState(PlayerState.Paused);
     }
 
     public resume(): void {
         if (this.playerState !== PlayerState.Paused) return;
-        this.launch(this.currentTime);
+        if (canStop && this.proc) {
+            this.wallStart = Date.now() / 1000;
+            this.proc.kill('SIGCONT');
+            this.setState(PlayerState.Playing);
+        } else this.launch(this.basePos, false);
     }
 
     // Kill silently: detaching this.proc first makes the exit handler ignore it.
     private stopProc(): void {
         const p = this.proc;
         this.proc = undefined;
-        p?.kill();
+        killProc(p);
     }
 
-    private launch(offsetSeconds: number): void {
+    private launch(offsetSeconds: number, startPaused: boolean): void {
         this.stopProc();
         const p = spawn(bin('ffplay'), [
             '-loglevel', 'quiet',
@@ -160,8 +189,8 @@ export class Player {
             '-i', this.currentSongPath,
         ], { stdio: 'ignore' });
         this.proc = p;
-        this.currentTime = offsetSeconds;
-        this.startTime = Date.now() / 1000 - offsetSeconds;
+        this.basePos = offsetSeconds;
+        this.wallStart = Date.now() / 1000;
         const done = () => {
             if (this.proc !== p) return;
             this.proc = undefined;
@@ -170,7 +199,8 @@ export class Player {
         };
         p.on('exit', done);
         p.on('error', done);
-        this.setState(PlayerState.Playing);
+        if (startPaused && canStop) p.kill('SIGSTOP');
+        this.setState(startPaused ? PlayerState.Paused : PlayerState.Playing);
     }
 
     private setState(s: PlayerState): void {
