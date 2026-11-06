@@ -57,6 +57,7 @@ export class YoutubeiSource implements Source {
                     artist: v.author?.name ?? info.basic_info.author,
                     durationSec: info.basic_info.duration ?? v.duration?.seconds,
                     streamUrl,
+                    partial: true, // measured for ANDROID_VR, IOS and YTMUSIC: ranges past ~1MB / offset 0 answer 403
                     webUrl: `https://www.youtube.com/watch?v=${id}`
                 };
             } catch (e) {

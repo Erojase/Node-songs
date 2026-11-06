@@ -15,6 +15,9 @@ const win = process.platform === 'win32';
 // Pause kills ffplay and resume respawns it at the saved position. SIGSTOP is instant but on macOS the audio
 // device keeps replaying its last buffer (the last ~second repeats 2-3x) until the stalled stream is cut.
 // SOUNDBOUND_SIGSTOP=1 opts back in (not on Windows, which has no SIGSTOP).
+// ffplay takes this long from spawn to audible sound; position counts from then, so a swap/resume seek lands where
+// the listener actually is instead of skipping ahead. Calibration knob: measured ~0.3s on an M-series Mac.
+const START_LAG_S = Number(process.env.SOUNDBOUND_START_LAG ?? 0.25);
 const canStop = !win && process.env.SOUNDBOUND_SIGSTOP === '1';
 
 function bin(name: string): string {
@@ -78,7 +81,7 @@ export class Player {
     /** Seconds into the current song (frozen while paused, 0 when idle). */
     public get position(): number {
         if (this.waiting) return this.basePos;
-        if (this.playerState === PlayerState.Playing) return this.basePos + Date.now() / 1000 - this.wallStart;
+        if (this.playerState === PlayerState.Playing) return this.basePos + Math.max(0, Date.now() / 1000 - this.wallStart);
         return this.playerState === PlayerState.Paused ? this.basePos : 0;
     }
 
@@ -275,7 +278,7 @@ export class Player {
         ], { stdio: 'ignore' });
         this.proc = p;
         this.basePos = offsetSeconds;
-        this.wallStart = Date.now() / 1000;
+        this.wallStart = Date.now() / 1000 + START_LAG_S;
         const done = () => {
             if (this.proc !== p) return;
             this.proc = undefined;

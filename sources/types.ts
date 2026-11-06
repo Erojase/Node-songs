@@ -8,6 +8,8 @@ export interface SourceHit {
     /** Direct audio URL fetchable with a plain HTTP GET + Range (what Fetcher.fetchStream and ffplay need). */
     streamUrl?: string;
     streamHeaders?: Record<string, string>; // required request headers for streamUrl, if any
+    /** streamUrl only serves the first ~1MB (offset 0) over plain HTTP: fine for a preview, not for the full file. */
+    partial?: boolean;
     /** Page URL a yt-dlp download can use when there is no usable streamUrl. */
     webUrl?: string;
 }

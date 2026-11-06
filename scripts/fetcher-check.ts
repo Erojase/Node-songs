@@ -6,6 +6,7 @@ import path from 'path';
 import { Fetcher, normalizeQuery } from '../fetcher';
 import { Resolver } from '../resolver';
 import { YtDlpYoutubeSource } from '../sources/youtube-ytdlp';
+import type { Source } from '../sources/types';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fetcher-'));
 const dir = path.join(tmp, 'cache');
@@ -90,6 +91,24 @@ async function main() {
     assert.ok(file3.endsWith('yyy.m4a') && fs.existsSync(file3));
     process.env.FAKE_URL = saved;
     assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
+
+    // partial source (youtubei-style: only the first chunk is fetchable): preview = that chunk, full file = yt-dlp download
+    const partialSrc: Source = {
+        name: 'partial',
+        search: async () => ({ source: 'youtube', id: 'par123', title: 'Partial Song', streamUrl: process.env.FAKE_URL, webUrl: 'https://www.youtube.com/watch?v=par123', partial: true }),
+    };
+    const pf = new Fetcher({ cacheDir: path.join(tmp, 'c3'), resolver: new Resolver({ full: [{ source: partialSrc, hedgeMs: 0 }] }) });
+    const pt = await pf.resolve('partial song');
+    assert.strictEqual(pt.partial, true);
+    const pv = await pf.preview('partial song');
+    assert.ok(pv && path.basename(pv.file).startsWith('preview-par123.'), 'preview of a resolved partial track is its first chunk');
+    assert.strictEqual(fs.statSync(pv.file).size, 1000);
+    assert.strictEqual(pf.cachedFile(pt), undefined, 'a preview file is never mistaken for the full file');
+    before = calls();
+    const full = await pf.ensureFile(pt);
+    assert.strictEqual(calls(), before + 1, 'partial track goes straight to the yt-dlp download');
+    assert.strictEqual(fs.readFileSync(full, 'utf8'), 'data\n', 'full file came from yt-dlp, not the partial stream URL');
+    assert.strictEqual(pf.cachedFile(pt), full);
 
     // failures reject
     process.env.YTDLP_BIN = '/nonexistent/yt-dlp';

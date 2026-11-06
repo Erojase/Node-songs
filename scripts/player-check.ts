@@ -45,7 +45,7 @@ async function main() {
     assert.strictEqual(player.position, frozen, 'position drifted while paused');
     player.resume();
     await until(() => isRunning(wav), 'ffplay should be running');
-    await sleep(300);
+    await sleep(700); // position starts counting after the ffplay startup lag
     assert.ok(player.position > frozen + 0.2, 'position should advance after resume');
     assert.strictEqual(finished, 0, 'onFinish fired on pause');
     for (let i = 0; i < 60 && player.state !== PlayerState.Idle; i++) await sleep(100);
@@ -63,7 +63,9 @@ async function main() {
         player.resume();
     }
     await sleep(200);
-    const expect = (Date.now() - t0 - 600) / 1000;
+    // wall time minus paused time, minus one startup lag for the initial play and one per resume
+    const lag = sigstop ? 0.25 : Number(process.env.SOUNDBOUND_START_LAG ?? 0.25);
+    const expect = (Date.now() - t0 - 600) / 1000 - (sigstop ? 1 : 4) * lag;
     assert.ok(Math.abs(player.position - expect) < 0.3, `position ${player.position} vs ${expect}`);
 
     // seek while paused stays paused
