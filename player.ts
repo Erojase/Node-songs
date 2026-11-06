@@ -123,7 +123,7 @@ export class Player {
         return (await this.fetcher.resolve(keyword)).id;
     }
 
-    public async searchUrl(keyword: string): Promise<string> {
+    public async searchUrl(keyword: string): Promise<string | undefined> {
         return (await this.fetcher.resolve(keyword)).webUrl;
     }
 

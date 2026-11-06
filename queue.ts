@@ -12,7 +12,7 @@ export interface QueueItem {
     job?: Promise<void>;
 }
 
-type PlayerLike = Pick<Player, "prepare" | "playPrepared">;
+type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery">;
 
 const LOOKAHEAD = 3; // songs prepared ahead of the current one (a long playlist is not downloaded in one go)
 
@@ -71,12 +71,24 @@ export class Queue {
     }
 
     private async start(item: QueueItem, gen: number) {
+        const onFinish = () => { if (gen === this.gen) this.advance(); };
         try {
-            await this.prepare(item);
-            if (gen !== this.gen) return; // replaced while preparing
-            await this.player.playPrepared(item.track!, () => { if (gen === this.gen) this.advance(); });
+            if (item.job) {
+                await item.job; // look-ahead already prepared (or is preparing) it: play the finished file
+                if (gen !== this.gen) return; // replaced while preparing
+                await this.player.playPrepared(item.track!, onFinish);
+            } else {
+                // Not prepared: play straight from the query so a slow start can use the instant preview.
+                const id = item.link?.split("v=")[1];
+                item.state = "preparing";
+                item.job = this.player.playQuery(id ? { id } : { keyword: item.label }, onFinish);
+                this.onChange();
+                await item.job;
+                item.state = "ready";
+            }
         } catch (e) {
             if (gen !== this.gen) return;
+            item.state = "failed";
             this.onError(`${item.label}: ${(e as Error).message}`);
             this.advance();
         }

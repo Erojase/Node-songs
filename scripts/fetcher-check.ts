@@ -4,6 +4,8 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { Fetcher, normalizeQuery } from '../fetcher';
+import { Resolver } from '../resolver';
+import { YtDlpYoutubeSource } from '../sources/youtube-ytdlp';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fetcher-'));
 const dir = path.join(tmp, 'cache');
@@ -21,6 +23,8 @@ else
 fi
 `, { mode: 0o755 });
 process.env.YTDLP_BIN = fake;
+// offline: the only source is the fake yt-dlp above (the default resolver would hit the network)
+const mk = (cacheDir: string) => new Fetcher({ cacheDir, resolver: new Resolver({ full: [{ source: new YtDlpYoutubeSource(), hedgeMs: 0 }] }) });
 const calls = () => (fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').split('\n').length - 1 : 0);
 
 async function main() {
@@ -37,7 +41,7 @@ async function main() {
     await new Promise(r => srv.once('listening', r));
     process.env.FAKE_URL = `http://127.0.0.1:${(srv.address() as { port: number }).port}/v?mime=audio%2Fmp4`;
 
-    const f = new Fetcher({ cacheDir: dir });
+    const f = mk(dir);
     const [a, b] = await Promise.all([f.resolve('Hello  World'), f.resolve('hello world')]);
     assert.strictEqual(calls(), 1, 'concurrent resolves share one yt-dlp call');
     assert.deepStrictEqual(a, b);
@@ -45,21 +49,21 @@ async function main() {
     assert.strictEqual(a.webUrl, 'https://www.youtube.com/watch?v=abc123');
     await f.resolve(' HELLO world ');
     assert.strictEqual(calls(), 1, 'repeat hits cache');
-    assert.ok((await new Fetcher({ cacheDir: dir }).resolve('hello world')).streamUrl, 'cache persisted to disk');
+    assert.ok((await mk(dir).resolve('hello world')).streamUrl, 'cache persisted to disk');
     await assert.rejects(f.resolve('   '), /Empty/);
 
     // stale entry keeps id/title but loses streamUrl
-    const cf = path.join(dir, 'search-cache.v2.json');
+    const cf = path.join(dir, 'search-cache.v3.json');
     const j = JSON.parse(fs.readFileSync(cf, 'utf8'));
     j['hello world'].at = Date.now() - 2 * 3600e3;
     fs.writeFileSync(cf, JSON.stringify(j));
-    const stale = await new Fetcher({ cacheDir: dir }).resolve('hello world');
+    const stale = await mk(dir).resolve('hello world');
     assert.strictEqual(stale.streamUrl, undefined);
     assert.strictEqual(stale.title, 'Song Title');
 
     // download via stream url: de-duped, no leftover .part, ranged chunks reassembled
     assert.strictEqual(f.cachedFile(a), undefined);
-    fs.writeFileSync(path.join(dir, 'abc123.m4a.part'), 'half');
+    fs.writeFileSync(path.join(dir, 'abc123.part'), 'half');
     assert.strictEqual(f.cachedFile(a), undefined, '.part is never cached');
     const [p1, p2] = [f.ensureFile(a), f.ensureFile(a)];
     assert.strictEqual(p1, p2, 'concurrent ensureFile de-duped');
@@ -75,20 +79,21 @@ async function main() {
     assert.strictEqual(calls(), before + 1, 'one re-extraction, then direct download');
     assert.ok(fs.existsSync(file2));
 
-    // every url dead: 2 re-extractions, then the yt-dlp download as last resort
+    // every url dead (the resolver's probe drops the URL, so there is nothing to retry): 1 re-extraction, then
+    // the yt-dlp download as last resort
     const saved = process.env.FAKE_URL;
     process.env.FAKE_URL = 'http://127.0.0.1:1/x';
     const t3 = { ...a, id: 'yyy', streamUrl: 'http://127.0.0.1:1/x' };
     before = calls();
     const file3 = await f.ensureFile(t3);
-    assert.strictEqual(calls(), before + 3, '2 re-extractions + 1 yt-dlp download');
+    assert.strictEqual(calls(), before + 2, '1 re-extraction + 1 yt-dlp download');
     assert.ok(file3.endsWith('yyy.m4a') && fs.existsSync(file3));
     process.env.FAKE_URL = saved;
     assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
 
     // failures reject
     process.env.YTDLP_BIN = '/nonexistent/yt-dlp';
-    await assert.rejects(new Fetcher({ cacheDir: path.join(tmp, 'c2') }).resolve('nope'), /yt-dlp failed/);
+    await assert.rejects(mk(path.join(tmp, 'c2')).resolve('nope'), /yt-dlp failed/);
     srv.close();
     fs.rmSync(tmp, { recursive: true, force: true });
     console.log('fetcher-check: offline OK');

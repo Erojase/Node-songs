@@ -113,11 +113,11 @@ async function main() {
     const mode = process.env.BENCH ?? 'ytdlp';
     if (mode === 'ytdlp') return benchYtdlp();
     if (mode === 'youtubei') {
-        const src = new YoutubeiSource(process.env.YT_CLIENT as YtClient | undefined);
+        const src = new YoutubeiSource(process.env.YT_CLIENT ? [process.env.YT_CLIENT as YtClient] : undefined);
         // warm: first call downloads player.js; not counted separately, shows up in run 0's resolveMs of the first query
         for (let r = 0; r < Number(process.env.YT_RUNS ?? 1); r++) for (const q of QUERIES) await one(src, process.env.YT_CLIENT ?? 'default', q, r, true);
     } else if (mode === 'clients') {
-        for (const c of (process.env.YT_CLIENTS ?? 'WEB,ANDROID,IOS,TV,WEB_EMBEDDED,YTMUSIC').split(',')) await one(new YoutubeiSource(c as YtClient), c, QUERIES[0], 0, true);
+        for (const c of (process.env.YT_CLIENTS ?? 'WEB,ANDROID,IOS,TV,WEB_EMBEDDED,YTMUSIC').split(',')) await one(new YoutubeiSource([c as YtClient]), c, QUERIES[0], 0, true);
     }
     console.log(`extractions used: ${used}/${MAX}`);
 }

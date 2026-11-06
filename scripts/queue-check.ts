@@ -9,6 +9,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function fake(delay = 20) {
     const log = { prepared: [] as string[], played: [] as string[], finishes: [] as (() => void)[], active: 0, maxActive: 0 };
     let finish: (() => void) | undefined;
+    let req = 0;
     const player = {
         async prepare(item: { keyword?: string; id?: string }): Promise<Track> {
             const label = item.keyword ?? item.id!;
@@ -19,7 +20,15 @@ function fake(delay = 20) {
             if (label.startsWith("bad")) throw new Error("no results");
             return { id: label, title: label, webUrl: "u/" + label };
         },
+        // like the real Player: a newer play request makes an in-flight playQuery silently give up
+        async playQuery(item: { keyword?: string; id?: string }, onFinish: () => void) {
+            const mine = ++req;
+            const track = await player.prepare(item);
+            if (mine !== req) return;
+            await player.playPrepared(track, onFinish);
+        },
         async playPrepared(track: Track, onFinish: () => void) {
+            req++;
             log.played.push(track.title);
             finish = onFinish;
             log.finishes.push(onFinish);

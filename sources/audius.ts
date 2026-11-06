@@ -1,7 +1,7 @@
 import { Source, SourceHit } from './types';
 import { getJson, overlap } from './http';
 
-const APP = 'Node-songs-spike';
+const APP = 'Soundbound';
 let hosts: string[] | undefined;
 
 /** Audius: public API, discovery host list from api.audius.co, stream via /v1/tracks/{id}/stream (302 -> content node). */
