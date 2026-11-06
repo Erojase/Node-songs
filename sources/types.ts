@@ -1,0 +1,19 @@
+/** One search result from a music source. */
+export interface SourceHit {
+    source: string;                       // Source.name
+    id: string;                           // stable id within the source
+    title: string;
+    artist?: string;
+    durationSec?: number;
+    /** Direct audio URL fetchable with a plain HTTP GET + Range (what Fetcher.fetchStream and ffplay need). */
+    streamUrl?: string;
+    streamHeaders?: Record<string, string>; // required request headers for streamUrl, if any
+    /** Page URL a yt-dlp download can use when there is no usable streamUrl. */
+    webUrl?: string;
+}
+
+export interface Source {
+    readonly name: string;
+    /** Best match for a free-text query. `undefined` = no match; throw = the source failed (timeout, blocked, ...). */
+    search(query: string): Promise<SourceHit | undefined>;
+}
