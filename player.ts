@@ -114,22 +114,12 @@ export class Player {
         await this.playTrack({ id, title: id, webUrl: this.ytUrlPrefix + id }, onFinish, ++this.reqId);
     }
 
-    // Cached file > direct stream (sound in ~1s, file caches in the background) > download first.
+    // Cached file, else download first (~0.5s via the resolved URL, yt-dlp as fallback inside Fetcher).
+    // Not played straight from the stream URL: ffplay on a fresh googlevideo URL dies at ~200ms about half the time.
     private async playTrack(track: Track, onFinish: () => void, req: number): Promise<void> {
-        const opts = { durationSec: track.durationSec };
-        const cached = this.fetcher.cachedFile(track);
-        if (cached) return this.play(cached, onFinish, opts);
-        if (track.streamUrl) {
-            this.fetcher.prefetch(track);
-            const t0 = Date.now();
-            // A stream that dies right away (expired URL, network) must not look like a finished song.
-            return this.play(track.streamUrl, () => {
-                if (Date.now() - t0 > 3000 || (track.durationSec ?? Infinity) <= 5) return onFinish();
-                this.fetcher.ensureFile(track).then((f) => this.play(f, onFinish, opts), onFinish);
-            }, opts);
-        }
-        const file = await this.fetcher.ensureFile(track);
-        if (req === this.reqId) this.play(file, onFinish, opts);
+        const file = this.fetcher.cachedFile(track) ?? await this.fetcher.ensureFile(track);
+        if (req !== this.reqId) return;
+        this.play(file, onFinish, { durationSec: track.durationSec });
     }
 
     /** `source` is a local path or an http(s) URL (ffplay has no reconnect option, so streams don't auto-reconnect). */

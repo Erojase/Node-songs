@@ -40,7 +40,7 @@ export class Fetcher {
 
     constructor(opts: { cacheDir?: string } = {}) {
         this.dir = opts.cacheDir ?? path.join(appDir, 'temp', 'audio');
-        this.cacheFile = path.join(this.dir, 'search-cache.json');
+        this.cacheFile = path.join(this.dir, 'search-cache.v2.json');
         fs.mkdirSync(this.dir, { recursive: true });
         try { this.cache = JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')); } catch { /* no/corrupt cache: start empty */ }
     }
@@ -66,22 +66,37 @@ export class Fetcher {
         return p;
     }
 
-    private async lookup(keyword: string): Promise<Track> {
+    private lookup(keyword: string): Promise<Track> {
+        return this.extract(`ytsearch1:${keyword}`);
+    }
+
+    /** `target` is a `ytsearch1:...` query or a watch URL. */
+    private async extract(target: string): Promise<Track> {
         // One extraction: search + format selection + printed fields. -O implies simulate (no download).
-        // No player_client override: measured no gain, and narrowing clients risks "format not available".
-        const out = await run([
-            `ytsearch1:${keyword}`, '--no-playlist', '--no-warnings', '--no-check-formats', '--no-cache-dir',
+        // web_embedded: its googlevideo URLs work for plain HTTP clients (ffplay, fetch), ~3.5s total. The default
+        // TV client's URLs 403 outside yt-dlp (measured), so they are not used for streaming.
+        const args = [
+            target, '--no-playlist', '--no-warnings', '--no-check-formats', '--no-cache-dir',
             '-f', 'bestaudio[ext=m4a]/bestaudio',
             '-O', '%(id)s', '-O', '%(title)s', '-O', '%(duration)s', '-O', 'urls'
-        ]);
+        ];
+        let out: string;
+        let usable = true;
+        try {
+            out = await run([...args, '--extractor-args', 'youtube:player_client=web_embedded']);
+        } catch {
+            // some videos block embedding: default client, no stream URL (caller downloads with yt-dlp instead)
+            out = await run(args);
+            usable = false;
+        }
         const [id, title, dur, streamUrl] = out.split('\n').map(l => l.trim());
-        if (!id || !title) throw new Error(`No results for "${keyword}"`);
+        if (!id || !title) throw new Error(`No results for "${target}"`);
         const d = Number(dur);
         return {
             id, title,
             durationSec: dur && Number.isFinite(d) ? d : undefined,
             webUrl: `https://www.youtube.com/watch?v=${id}`,
-            streamUrl: streamUrl?.startsWith('http') ? streamUrl : undefined
+            streamUrl: usable && streamUrl?.startsWith('http') ? streamUrl : undefined
         };
     }
 
@@ -102,17 +117,21 @@ export class Fetcher {
     }
 
     private async download(track: Track): Promise<string> {
-        // Fast path: pull the already-resolved direct URL ourselves (no second yt-dlp start/extraction).
-        if (track.streamUrl) {
-            try { return await this.fetchStream(track); } catch { /* expired/blocked url: fall back to yt-dlp */ }
+        // Fast path: pull the resolved direct URL ourselves (~0.5s). About half of fresh googlevideo URLs are dead
+        // (403) for non-yt-dlp clients, detected on the first chunk; a re-extraction (~3.5s) usually yields a good one.
+        let t = track;
+        for (let attempt = 0; t.streamUrl && attempt < 3; attempt++) {
+            try { return await this.fetchStream(t); } catch { /* dead url */ }
+            if (attempt < 2) t = await this.extract(track.webUrl).catch(() => ({ ...t, streamUrl: undefined }));
         }
+        // ponytail: yt-dlp download is 3-9s (same coin flip); last resort only
         const part = path.join(this.dir, `${track.id}.ytdlp.part`); // dir, not file: yt-dlp picks the extension
         fs.rmSync(part, { recursive: true, force: true });
         fs.mkdirSync(part);
         try {
             await run([
                 track.webUrl, '--no-playlist', '--no-warnings', '--no-check-formats', '--no-cache-dir',
-                '-f', 'bestaudio[ext=m4a]/bestaudio', '-N', '4', '-o', path.join(part, `${track.id}.%(ext)s`)
+                '-f', 'bestaudio[ext=m4a]/bestaudio', '--extractor-args', 'youtube:player_client=web_embedded', '-o', path.join(part, `${track.id}.%(ext)s`)
             ]);
             const file = fs.readdirSync(part).find(f => !f.endsWith('.part'));
             if (!file) throw new Error(`yt-dlp produced no file for ${track.id}`);

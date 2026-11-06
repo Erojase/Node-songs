@@ -13,7 +13,7 @@ const countFile = path.join(tmp, 'calls');
 const fake = path.join(tmp, 'fake-ytdlp.sh');
 fs.writeFileSync(fake, `#!/bin/bash
 echo x >> "${countFile}"
-if [[ "$1" == ytsearch1:* ]]; then
+if [[ " $* " == *" -O "* ]]; then # extraction (search or watch url)
   printf 'abc123\\nSong Title\\n61\\n%s\\n' "$FAKE_URL"
 else
   while [[ $# -gt 0 ]]; do [[ "$1" == -o ]] && out="$2"; shift; done
@@ -49,7 +49,7 @@ async function main() {
     await assert.rejects(f.resolve('   '), /Empty/);
 
     // stale entry keeps id/title but loses streamUrl
-    const cf = path.join(dir, 'search-cache.json');
+    const cf = path.join(dir, 'search-cache.v2.json');
     const j = JSON.parse(fs.readFileSync(cf, 'utf8'));
     j['hello world'].at = Date.now() - 2 * 3600e3;
     fs.writeFileSync(cf, JSON.stringify(j));
@@ -68,12 +68,22 @@ async function main() {
     assert.strictEqual(f.cachedFile(a), file);
     assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
 
-    // fallback to yt-dlp download when stream url is dead
+    // dead stream url: re-extraction (1 yt-dlp call) yields a good url, no yt-dlp download needed
     const t2 = { ...a, id: 'zzz', streamUrl: 'http://127.0.0.1:1/x' };
-    const before = calls();
+    let before = calls();
     const file2 = await f.ensureFile(t2);
-    assert.strictEqual(calls(), before + 1);
-    assert.ok(file2.endsWith('zzz.m4a') && fs.existsSync(file2));
+    assert.strictEqual(calls(), before + 1, 'one re-extraction, then direct download');
+    assert.ok(fs.existsSync(file2));
+
+    // every url dead: 2 re-extractions, then the yt-dlp download as last resort
+    const saved = process.env.FAKE_URL;
+    process.env.FAKE_URL = 'http://127.0.0.1:1/x';
+    const t3 = { ...a, id: 'yyy', streamUrl: 'http://127.0.0.1:1/x' };
+    before = calls();
+    const file3 = await f.ensureFile(t3);
+    assert.strictEqual(calls(), before + 3, '2 re-extractions + 1 yt-dlp download');
+    assert.ok(file3.endsWith('yyy.m4a') && fs.existsSync(file3));
+    process.env.FAKE_URL = saved;
     assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
 
     // failures reject
