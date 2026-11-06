@@ -12,6 +12,14 @@ npm start
 
 The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
 
+## Queue
+
+- **Add to Queue** keeps prompting, so you can line up several songs. Press enter on an empty line to finish.
+- Queued songs are downloaded one at a time while the current one plays (the next 3 are prepared ahead), so the next song starts instantly.
+- **Queue** shows what is next and its download state; enter removes the selected song.
+- `n` skips to the next queued song. **Play Song** plays now and keeps the queue; **Play Playlist** replaces the queue with the playlist.
+- The queue lives in memory only; it is empty after a restart.
+
 ## Controls
 
 - Main menu: left/right to move, enter to select.

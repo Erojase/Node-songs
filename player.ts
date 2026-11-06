@@ -114,6 +114,18 @@ export class Player {
         await this.playTrack({ id, title: id, webUrl: this.ytUrlPrefix + id }, onFinish, ++this.reqId);
     }
 
+    /** Resolve and download a song without playing it (queue look-ahead). `keyword` may be a search or a watch URL. */
+    public async prepare(item: { keyword?: string; id?: string }): Promise<Track> {
+        const track = await this.fetcher.resolve(item.id ? this.ytUrlPrefix + item.id : item.keyword ?? '');
+        await (this.fetcher.cachedFile(track) ?? this.fetcher.ensureFile(track));
+        return track;
+    }
+
+    /** Play a track from `prepare` (instant when the file is cached). */
+    public async playPrepared(track: Track, onFinish: () => void): Promise<void> {
+        await this.playTrack(track, onFinish, ++this.reqId);
+    }
+
     // Cached file, else download first (~0.5s via the resolved URL, yt-dlp as fallback inside Fetcher).
     // Not played straight from the stream URL: ffplay on a fresh googlevideo URL dies at ~200ms about half the time.
     private async playTrack(track: Track, onFinish: () => void, req: number): Promise<void> {

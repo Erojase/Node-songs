@@ -67,7 +67,7 @@ export class Fetcher {
     }
 
     private lookup(keyword: string): Promise<Track> {
-        return this.extract(`ytsearch1:${keyword}`);
+        return this.extract(/^https?:\/\//i.test(keyword) ? keyword : `ytsearch1:${keyword}`);
     }
 
     /** `target` is a `ytsearch1:...` query or a watch URL. */

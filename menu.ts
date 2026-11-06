@@ -2,10 +2,13 @@ import { Input, Key } from "./input";
 import { KEYS } from "./keys";
 import { Player, PlayerState } from "./player";
 import { Playlist } from "./playlist";
+import { Queue } from "./queue";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
 
 type Help = [string, string][];
 interface Screen { crumb: string; body: () => string[]; help: () => Help }
+
+const STATE_GLYPH = { queued: "·", preparing: "downloading…", ready: "✓ ready", failed: "✗ failed" } as const;
 
 const SEEK = 5;
 const VOL_STEP = 5;
@@ -15,16 +18,17 @@ const ALT_OFF = "\x1b[?25h\x1b[?1049l";
 export class Menu {
 
     private readonly theme = makeTheme();
-    private nowPlaying = "";
     private toast: { text: string; kind: "info" | "error" } | undefined;
     private toastTimer: NodeJS.Timeout | undefined;
     private screen: Screen | undefined;     // what refresh()/the ticker repaint
     private ticker: NodeJS.Timeout | undefined;
-    private skip: (() => void) | undefined; // next-track, set while a playlist plays
     private active = false;
+    private readonly queue: Queue;
 
     private readonly options: [string, string, () => Promise<void>][] = [
-        ["Play Song", "search YouTube and play", () => this.playSong()],
+        ["Play Song", "search YouTube and play now", () => this.playSong()],
+        ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
+        ["Queue", "see and edit what plays next", () => this.viewQueue()],
         ["List Playlists", "browse and play saved songs", () => this.listPlaylists()],
         ["Create Playlist", "start a new, empty playlist", () => this.createPlaylist()],
         ["Play Playlist", "play every song in order", () => this.playPlaylist()],
@@ -32,7 +36,13 @@ export class Menu {
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, private playlist: Playlist, private input: Input) { }
+    constructor(private player: Player, private playlist: Playlist, private input: Input) {
+        this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"));
+    }
+
+    private get nowPlaying(): string {
+        return this.queue.current?.label ?? "";
+    }
 
     /** Repaint the current screen (player state changed, background error, ...). */
     public refresh() {
@@ -51,7 +61,7 @@ export class Menu {
                         const h: Help = [["↑↓", "move"], ["enter", "select"]];
                         if (this.player.state !== PlayerState.Idle) h.push(["←→", "seek"]);
                         h.push(["space", "play/pause"]);
-                        if (this.skip) h.push(["n", "next"]);
+                        if (this.queue.upcoming.length) h.push(["n", "next"]);
                         h.push(["+/-", "volume"], ["q", "quit"]);
                         return h;
                     },
@@ -167,9 +177,15 @@ export class Menu {
     private mainBody(cursor: number): string[] {
         const t = this.theme;
         const labelW = Math.max(...this.options.map(([l]) => l.length));
-        return this.options.map(([label, hint], i) => i === cursor
+        const lines = this.options.map(([label, hint], i) => i === cursor
             ? `  ${t.accent("▸")} ${t.accent(t.bold(label.padEnd(labelW)))}  ${t.dim(hint)}`
             : `    ${label.padEnd(labelW)}  ${t.dim(hint)}`);
+        const up = this.queue.upcoming;
+        if (up.length) {
+            const cols = process.stdout.columns || 80;
+            lines.push("", t.dim(truncate(`  Up next (${up.length}): ${up[0].label} ${STATE_GLYPH[up[0].state]}`, cols - 2)));
+        }
+        return lines;
     }
 
     // ---- input ----
@@ -181,7 +197,7 @@ export class Menu {
             if (k.name === KEYS.SPACE) this.player.play_pause();
             else if (k.ch === "+" || k.ch === "=") this.volume(VOL_STEP);
             else if (k.ch === "-" || k.ch === "_") this.volume(-VOL_STEP);
-            else if (k.ch === "n" && this.skip) this.skip();
+            else if (k.ch === "n" && !this.queue.next()) this.setToast("Nothing queued after this song");
             else if (k.ch === "q") this.quit();
             else return k;
             this.paint();
@@ -214,7 +230,8 @@ export class Menu {
     }
 
     /** Scrollable vertical list. Returns the chosen index, or undefined on escape. `onEnter` keeps the list open instead. */
-    private async select(title: string, items: string[], onEnter?: (i: number) => void): Promise<number | undefined> {
+    private async select(title: string, source: string[] | (() => string[]), onEnter?: (i: number) => void, enterLabel = "play"): Promise<number | undefined> {
+        const list = () => (typeof source === "function" ? source() : source);
         const t = this.theme;
         let cursor = 0;
         let top = 0;
@@ -222,6 +239,8 @@ export class Menu {
             this.show({
                 crumb: title,
                 body: () => {
+                    const items = list();
+                    cursor = Math.min(cursor, Math.max(0, items.length - 1));
                     const h = Math.max(1, bodyRows(process.stdout.rows || 24) - 2);
                     if (cursor < top) top = cursor;
                     if (cursor >= top + h) top = cursor - h + 1;
@@ -238,14 +257,16 @@ export class Menu {
                     return lines;
                 },
                 help: () => {
-                    const h: Help = [["↑↓", "move"], ["enter", onEnter ? "play" : "choose"]];
-                    if (items.length > 10) h.push(["pgup/pgdn", "page"]);
+                    const h: Help = [["↑↓", "move"], ["enter", onEnter ? enterLabel : "choose"]];
+                    if (list().length > 10) h.push(["pgup/pgdn", "page"]);
                     h.push(["space", "play/pause"], ["esc", "back"], ["q", "quit"]);
                     return h;
                 },
             });
             const page = Math.max(1, bodyRows(process.stdout.rows || 24) - 3);
-            switch ((await this.key()).name) {
+            const key = (await this.key()).name;
+            const items = list(); // may have changed while waiting (live queue)
+            switch (key) {
                 case KEYS.UP: cursor = Math.max(0, cursor - 1); break;
                 case KEYS.DOWN: cursor = Math.min(items.length - 1, cursor + 1); break;
                 case KEYS.PAGEUP: cursor = Math.max(0, cursor - page); break;
@@ -275,26 +296,22 @@ export class Menu {
     private async playSong() {
         const song = await this.prompt("Which song?");
         if (!song) return;
-        this.skip = undefined;
-        this.start(song, this.player.searchAndPlay(song, () => this.finished()));
+        this.queue.playNow(song);
     }
 
-    // Tracks one in-flight start; a newer song replacing it makes its error irrelevant.
-    private start(label: string, started: Promise<void>) {
-        this.nowPlaying = label;
-        this.paint();
-        started.catch((e: Error) => {
-            if (this.nowPlaying !== label) return;
-            this.nowPlaying = "";
-            this.skip = undefined;
-            this.setToast(`Error: ${e.message}`, "error");
-        });
+    private async addToQueue() {
+        for (;;) { // keep prompting so several songs can be lined up in one go
+            const song = await this.prompt("Add which song? (empty to finish)");
+            if (!song) return;
+            this.queue.add(song);
+            this.setToast(`Queued "${song}"`);
+        }
     }
 
-    private finished() {
-        this.nowPlaying = "";
-        this.skip = undefined;
-        this.paint();
+    private async viewQueue() {
+        const items = () => this.queue.upcoming.map((it, i) =>
+            `${String(i + 1).padStart(2)}. ${it.label}  ${it.state === "failed" ? `✗ ${it.error ?? "failed"}` : STATE_GLYPH[it.state]}`);
+        await this.select("Queue", items, (i) => this.queue.remove(i), "remove");
     }
 
     private async listPlaylists() {
@@ -303,21 +320,13 @@ export class Menu {
         const songs = this.playlist.GetSongs(name);
         await this.select(`${name} · ${songs.length} songs`,
             songs.map((s, i) => `${String(i + 1).padStart(2)}. ${s.name}`),
-            (i) => {
-                this.skip = undefined;
-                this.startSong(songs[i], () => this.finished());
-            });
+            (i) => this.queue.playNow(songs[i].name, songs[i].link));
     }
 
     private async createPlaylist() {
         const name = await this.prompt("Name of the new playlist?");
         if (!name) return;
         this.setToast(this.playlist.CreatePlaylist(name) ? `Playlist "${name}" created` : `Playlist "${name}" already exists`);
-    }
-
-    private startSong(song: { name: string; link?: string }, next: () => void) {
-        const id = song.link?.split("v=")[1];
-        this.start(song.name, id ? this.player.playId(id, next) : this.player.searchAndPlay(song.name, next));
     }
 
     private async playPlaylist() {
@@ -328,12 +337,8 @@ export class Menu {
             this.setToast(`Playlist "${name}" is empty`, "error");
             return;
         }
-        const playAt = (i: number) => {
-            if (i >= songs.length) return this.finished();
-            this.skip = () => playAt(i + 1);
-            this.startSong(songs[i], () => playAt(i + 1));
-        };
-        playAt(0);
+        this.queue.clear();
+        songs.forEach((song, i) => (i === 0 ? this.queue.playNow(song.name, song.link) : this.queue.add(song.name, song.link)));
         this.setToast(`Playing "${name}" (${songs.length} songs)`);
     }
 
