@@ -35,11 +35,28 @@ function probeDuration(file: string): number | undefined {
     return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : undefined;
 }
 
+export interface FetcherLike {
+    resolve(q: string): Promise<Track>;
+    cachedFile(t: Track): string | undefined;
+    ensureFile(t: Track): Promise<string>;
+    prefetch(t: Track): void;
+    /** ~30s clip already downloaded to a local file (fast); undefined = none. */
+    preview?(q: string): Promise<{ track: Track; file: string } | undefined>;
+}
+
+// Preview playback in progress; the full file is swapped in when ready (see playQuery).
+interface Pending { failed: boolean }
+
 export class Player {
     private readonly dir = path.join(appDir, 'temp');
     private readonly ytUrlPrefix = 'https://www.youtube.com/watch?v=';
     private readonly onChange: () => void;
-    private readonly fetcher = new Fetcher();
+    private readonly fetcher: FetcherLike;
+    private readonly previewDelayMs: number;
+    private pv: Pending | undefined = undefined;
+    // Preview clip ended before the full file was ready: state stays Playing (the user did not pause, and a
+    // paused/idle state would look wrong or make the menu think the song finished), position frozen at the clip end.
+    private waiting = false;
 
     // ffplay's CLI only sets startup volume, so changes apply on the next launch/seek.
     public volume = 100;
@@ -60,6 +77,7 @@ export class Player {
 
     /** Seconds into the current song (frozen while paused, 0 when idle). */
     public get position(): number {
+        if (this.waiting) return this.basePos;
         if (this.playerState === PlayerState.Playing) return this.basePos + Date.now() / 1000 - this.wallStart;
         return this.playerState === PlayerState.Paused ? this.basePos : 0;
     }
@@ -74,13 +92,16 @@ export class Player {
         if (this.playerState === PlayerState.Idle) return;
         let t = Math.max(0, seconds);
         if (this.durationSec !== undefined) t = Math.min(t, this.durationSec);
+        if (this.waiting) { this.basePos = t; this.onChange(); return; } // clip ended, nothing playing yet
         const paused = this.playerState === PlayerState.Paused;
         if (paused && !canStop) { this.basePos = t; this.onChange(); return; } // Windows: resume() spawns at basePos
         this.launch(t, paused);
     }
 
-    constructor(opts?: { onChange?: () => void }) {
+    constructor(opts?: { onChange?: () => void; fetcher?: FetcherLike; previewDelayMs?: number }) {
         this.onChange = opts?.onChange ?? (() => {});
+        this.fetcher = opts?.fetcher ?? new Fetcher();
+        this.previewDelayMs = opts?.previewDelayMs ?? 1500;
         fs.mkdirSync(this.dir, { recursive: true });
         this.pruneCache(30);
         process.on('exit', () => killProc(this.proc));
@@ -106,15 +127,76 @@ export class Player {
         return (await this.fetcher.resolve(keyword)).webUrl;
     }
 
-    public async searchAndPlay(keyword: string, onFinish: () => void): Promise<void> {
-        const req = ++this.reqId;
-        const track = await this.fetcher.resolve(keyword);
-        if (req !== this.reqId) return;
-        await this.playTrack(track, onFinish, req);
+    public searchAndPlay(keyword: string, onFinish: () => void): Promise<void> {
+        return this.playQuery({ keyword }, onFinish);
     }
 
-    public async playId(id: string, onFinish: () => void): Promise<void> {
-        await this.playTrack({ id, title: id, webUrl: this.ytUrlPrefix + id }, onFinish, ++this.reqId);
+    public playId(id: string, onFinish: () => void): Promise<void> {
+        return this.playQuery({ id }, onFinish);
+    }
+
+    /**
+     * Play a song; if the full file is not ready within previewDelayMs, play a short preview clip meanwhile and
+     * swap to the full file at the same position once it arrives. Resolves once playback started (preview or full),
+     * rejects only if nothing could be played.
+     */
+    public async playQuery(item: { keyword?: string; id?: string }, onFinish: () => void): Promise<void> {
+        const req = ++this.reqId;
+        if (this.pv) { this.finishCallback = () => {}; this.pv = undefined; this.waiting = false; } // old preview is replaced
+        const q = item.id ? this.ytUrlPrefix + item.id : item.keyword ?? '';
+        let track: Track | undefined;
+        type Out = { v: { track: Track; file: string } } | { e: unknown };
+        const outcome: Promise<Out> = (async () => {
+            track = await this.fetcher.resolve(q);
+            return { track, file: this.fetcher.cachedFile(track) ?? await this.fetcher.ensureFile(track) };
+        })().then((v): Out => ({ v }), (e): Out => ({ e }));
+        let res: Out | undefined;
+        void outcome.then(o => { res = o; });
+        const startFull = (o: Out) => {
+            if (req !== this.reqId) return;
+            if ('e' in o) throw o.e;
+            this.begin(o.v.file, onFinish, o.v.track.durationSec);
+        };
+        const first = await Promise.race([outcome, new Promise<undefined>(r => setTimeout(r, this.previewDelayMs))]);
+        if (first) return startFull(first);
+        let pv: { track: Track; file: string } | undefined;
+        try { pv = await this.fetcher.preview?.(q); } catch { /* no preview: wait for the full file */ }
+        if (req !== this.reqId) return;
+        if (!pv || res) return startFull(res ?? await outcome);
+        const pending: Pending = { failed: false };
+        this.begin(pv.file, onFinish, (track as Track | undefined)?.durationSec);
+        this.pv = pending;
+        void outcome.then(o => this.onFull(pending, req, o));
+    }
+
+    // Full file settled while a preview is playing or waiting.
+    private onFull(pending: Pending, req: number, o: { v: { track: Track; file: string } } | { e: unknown }): void {
+        if (this.pv !== pending || req !== this.reqId) return;
+        if ('e' in o) {
+            pending.failed = true; // let the clip finish, then finish once (see ended)
+            if (this.waiting) this.ended();
+            return;
+        }
+        const t = this.position; // before clearing `waiting`
+        this.pv = undefined;
+        this.waiting = false;
+        this.currentSongPath = o.v.file;
+        this.durationSec = o.v.track.durationSec ?? probeDuration(o.v.file);
+        this.seek(t); // relaunches (or stays paused) at the same position with current volume
+    }
+
+    // ffplay exited on its own (or failed to start).
+    private ended(): void {
+        if (this.pv && !this.pv.failed) {
+            this.basePos = Math.min(this.position, this.durationSec ?? Infinity);
+            this.waiting = true;
+            this.onChange();
+            return;
+        }
+        this.pv = undefined;
+        this.waiting = false;
+        this.setState(PlayerState.Idle);
+        this.finishCallback();
     }
 
     /** Resolve and download a song without playing it (queue look-ahead). `keyword` may be a search or a watch URL. */
@@ -139,11 +221,17 @@ export class Player {
 
     /** `source` is a local path or an http(s) URL (ffplay has no reconnect option, so streams don't auto-reconnect). */
     public play(source: string, onFinish: () => void, opts?: { startAt?: number; durationSec?: number }): void {
-        this.reqId++; // invalidate any in-flight searchAndPlay
+        this.reqId++; // invalidate any in-flight playQuery
+        this.begin(source, onFinish, opts?.durationSec, opts?.startAt);
+    }
+
+    private begin(source: string, onFinish: () => void, durationSec?: number, startAt?: number): void {
+        this.pv = undefined;
+        this.waiting = false;
         this.currentSongPath = source;
         this.finishCallback = onFinish;
-        this.durationSec = opts?.durationSec ?? (/^https?:\/\//i.test(source) ? undefined : probeDuration(source));
-        this.launch(Math.max(0, opts?.startAt ?? 0), false);
+        this.durationSec = durationSec ?? (/^https?:\/\//i.test(source) ? undefined : probeDuration(source));
+        this.launch(Math.max(0, startAt ?? 0), false);
     }
 
     public play_pause(): void {
@@ -161,6 +249,7 @@ export class Player {
 
     public resume(): void {
         if (this.playerState !== PlayerState.Paused) return;
+        if (this.waiting) { this.setState(PlayerState.Playing); return; } // nothing to respawn yet
         if (canStop && this.proc) {
             this.wallStart = Date.now() / 1000;
             this.proc.kill('SIGCONT');
@@ -190,8 +279,7 @@ export class Player {
         const done = () => {
             if (this.proc !== p) return;
             this.proc = undefined;
-            this.setState(PlayerState.Idle);
-            this.finishCallback();
+            this.ended();
         };
         p.on('exit', done);
         p.on('error', done);

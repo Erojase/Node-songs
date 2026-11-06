@@ -1,0 +1,169 @@
+import assert from 'assert';
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { FetcherLike, Player, PlayerState } from '../player';
+import { Track } from '../fetcher';
+
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const ff = path.join(path.resolve(__dirname, '..'), 'resources', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-check-'));
+const sine = (name: string, sec: number) => {
+    const f = path.join(tmp, name);
+    execFileSync(ff, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', `sine=frequency=440:duration=${sec}`, f]);
+    return f;
+};
+const alive = (file: string) => { try { execFileSync('pgrep', ['-f', file]); return true; } catch { return false; } };
+async function until(cond: () => boolean, what: string, ms = 8000) {
+    for (let i = 0; i < ms / 50 && !cond(); i++) await sleep(50);
+    assert.ok(cond(), what);
+}
+const unhandled: unknown[] = [];
+process.on('unhandledRejection', e => unhandled.push(e));
+
+// Fake fetcher: the test decides when/if the full file arrives (release) and what preview returns.
+function fake(pv: string | undefined | 'none') {
+    const f = {
+        previewCalls: 0,
+        release: (_: string | Error) => {},
+        resolve: async (q: string): Promise<Track> => ({ id: q, title: q, webUrl: q, durationSec: 10 }),
+        cachedFile: () => undefined,
+        ensureFile: () => new Promise<string>((res, rej) => { f.release = r => (r instanceof Error ? rej(r) : res(r)); }),
+        prefetch: () => {},
+        preview: pv === 'none' ? undefined : async (q: string) => {
+            f.previewCalls++;
+            return pv ? { track: { id: q, title: q, webUrl: q }, file: pv } : undefined;
+        },
+    };
+    return f satisfies FetcherLike;
+}
+const mk = (f: FetcherLike) => { const p = new Player({ fetcher: f, previewDelayMs: 150 }); p.volume = 0; return p; };
+
+async function main() {
+    const clip3 = sine('clip3.wav', 3), full10 = sine('full10.wav', 10), full5 = sine('full5.wav', 5), full2 = sine('full2.wav', 2);
+    const idle = (p: Player) => until(() => p.state === PlayerState.Idle, 'should go idle', 15000);
+
+    // (a) full before delay: preview never called
+    {
+        const f = fake(clip3);
+        const p = mk(f);
+        const pr = p.playQuery({ keyword: 'a' }, () => {});
+        await sleep(30); f.release(full5); await pr;
+        assert.strictEqual(f.previewCalls, 0);
+        assert.ok(alive(full5) && !alive(clip3));
+        p.pause();
+    }
+    // (b) slow full: preview, then seamless swap, one onFinish at end of the FULL file
+    {
+        const f = fake(clip3); let fin = 0;
+        const p = mk(f);
+        await p.playQuery({ keyword: 'b' }, () => fin++);
+        assert.ok(alive(clip3), 'preview should play');
+        await sleep(600);
+        const before = p.position;
+        const t0 = Date.now(); f.release(full5);
+        await until(() => alive(full5), 'full should be playing');
+        console.log(`handover ~${Date.now() - t0}ms (release -> new ffplay visible)`);
+        assert.ok(p.position >= before - 0.3, `position jumped back ${before} -> ${p.position}`);
+        assert.ok(!alive(clip3), 'preview should be gone');
+        assert.strictEqual(p.duration, 10);
+        assert.strictEqual(fin, 0);
+        await idle(p); await sleep(200);
+        assert.strictEqual(fin, 1);
+    }
+    // (c) paused during preview stays paused after swap
+    {
+        const f = fake(clip3);
+        const p = mk(f);
+        await p.playQuery({ keyword: 'c' }, () => {});
+        await sleep(400); p.pause();
+        const frozen = p.position;
+        f.release(full5); await sleep(400);
+        assert.strictEqual(p.state, PlayerState.Paused);
+        assert.ok(!alive(full5) && !alive(clip3), 'nothing should play while paused');
+        assert.ok(Math.abs(p.position - frozen) < 0.01);
+        p.resume();
+        await until(() => alive(full5), 'resume plays full');
+        assert.ok(p.position >= frozen);
+        p.pause();
+    }
+    // (d) preview ends before full is ready
+    {
+        const f = fake(clip3); let fin = 0;
+        const p = mk(f);
+        await p.playQuery({ keyword: 'd' }, () => fin++);
+        await until(() => !alive(clip3), 'clip should end', 6000);
+        await sleep(300);
+        assert.strictEqual(fin, 0);
+        assert.strictEqual(p.state, PlayerState.Playing);
+        const frozen = p.position;
+        assert.ok(frozen > 2.5 && frozen < 3.4, `clip end position ${frozen}`);
+        await sleep(300);
+        assert.ok(Math.abs(p.position - frozen) < 0.01, 'position frozen while loading');
+        f.release(full10);
+        await until(() => alive(full10), 'full should start');
+        assert.ok(p.position >= frozen && p.position < frozen + 0.8);
+        p.pause();
+    }
+    // (e) full rejects during preview: onFinish once after preview ends
+    {
+        const f = fake(clip3); let fin = 0;
+        const p = mk(f);
+        await p.playQuery({ keyword: 'e' }, () => fin++);
+        await sleep(200); f.release(new Error('boom'));
+        await sleep(300);
+        assert.ok(alive(clip3) && fin === 0, 'preview keeps playing');
+        await idle(p); await sleep(300);
+        assert.strictEqual(fin, 1);
+        // rejection while waiting after the clip ended
+        const f2 = fake(clip3); let fin2 = 0;
+        const p2 = mk(f2);
+        await p2.playQuery({ keyword: 'e2' }, () => fin2++);
+        await until(() => !alive(clip3), 'clip ends', 6000); await sleep(200);
+        f2.release(new Error('boom'));
+        await sleep(200);
+        assert.strictEqual(fin2, 1);
+        assert.strictEqual(p2.state, PlayerState.Idle);
+    }
+    // (f) replaced during preview: old swap and old onFinish never happen
+    {
+        const f = fake(clip3); let fin = 0, fin2 = 0;
+        const p = mk(f);
+        await p.playQuery({ keyword: 'f' }, () => fin++);
+        p.play(full2, () => fin2++);
+        f.release(full5); await sleep(400);
+        assert.ok(!alive(full5) && alive(full2), 'old swap must not happen');
+        await idle(p); await sleep(300);
+        assert.strictEqual(fin, 0);
+        assert.strictEqual(fin2, 1);
+    }
+    // (g) preview undefined / absent: waits for full
+    for (const pv of [undefined, 'none'] as const) {
+        const f = fake(pv); let fin = 0;
+        const p = mk(f);
+        const pr = p.playQuery({ keyword: 'g' }, () => fin++);
+        await sleep(400);
+        assert.strictEqual(p.state, PlayerState.Idle);
+        f.release(full2); await pr;
+        assert.ok(alive(full2));
+        await idle(p); await sleep(200);
+        assert.strictEqual(fin, 1);
+    }
+    // full fails before any preview: playQuery rejects
+    {
+        const f = fake(undefined);
+        const p = mk(f);
+        const pr = p.playQuery({ keyword: 'h' }, () => {});
+        await sleep(300); f.release(new Error('x'));
+        await assert.rejects(pr);
+    }
+    await sleep(100);
+    assert.deepStrictEqual(unhandled, [], 'unhandled rejection');
+    console.log('preview-check OK');
+}
+
+main().then(
+    () => { fs.rmSync(tmp, { recursive: true, force: true }); process.exit(0); },
+    (e) => { console.error(e); fs.rmSync(tmp, { recursive: true, force: true }); process.exit(1); },
+);
