@@ -12,7 +12,10 @@ export enum PlayerState {
 
 const resourcesDir = path.join(appDir, 'resources');
 const win = process.platform === 'win32';
-const canStop = !win; // SIGSTOP/SIGCONT unavailable on Windows: pause falls back to kill+respawn
+// Pause kills ffplay and resume respawns it at the saved position. SIGSTOP is instant but on macOS the audio
+// device keeps replaying its last buffer (the last ~second repeats 2-3x) until the stalled stream is cut.
+// SOUNDBOUND_SIGSTOP=1 opts back in (not on Windows, which has no SIGSTOP).
+const canStop = !win && process.env.SOUNDBOUND_SIGSTOP === '1';
 
 function bin(name: string): string {
     return path.join(resourcesDir, win && !name.endsWith('.exe') ? name + '.exe' : name);

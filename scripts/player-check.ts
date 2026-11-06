@@ -14,6 +14,15 @@ const long = path.join(tmp, 'long.wav');
 const player = new Player();
 player.volume = 0;
 
+const sigstop = process.env.SOUNDBOUND_SIGSTOP === '1' && process.platform !== 'win32';
+const alive = (file: string) => { try { execFileSync('pgrep', ['-f', file]); return true; } catch { return false; } };
+async function until(cond: () => boolean, what: string) {
+    for (let i = 0; i < 30 && !cond(); i++) await sleep(50);
+    assert.ok(cond(), what);
+}
+// default: paused = no ffplay process; SOUNDBOUND_SIGSTOP=1: process exists in state T
+const isPaused = (file: string) => (sigstop ? stat(file).startsWith('T') : !alive(file));
+const isRunning = (file: string) => alive(file) && (!sigstop || !stat(file).startsWith('T'));
 const stat = (file: string) => {
     const pid = execFileSync('pgrep', ['-n', '-f', file]).toString().trim();
     return execFileSync('ps', ['-o', 'stat=', '-p', pid]).toString().trim();
@@ -30,12 +39,12 @@ async function main() {
     await sleep(700);
     player.pause();
     assert.strictEqual(player.state, PlayerState.Paused);
-    if (process.platform !== 'win32') assert.ok(stat(wav).startsWith('T'), 'ffplay should be stopped (T)');
+    await until(() => isPaused(wav), 'ffplay should be paused (gone, or T with SOUNDBOUND_SIGSTOP=1)');
     const frozen = player.position;
     await sleep(700);
     assert.strictEqual(player.position, frozen, 'position drifted while paused');
     player.resume();
-    if (process.platform !== 'win32') assert.ok(!stat(wav).startsWith('T'), 'ffplay should be running');
+    await until(() => isRunning(wav), 'ffplay should be running');
     await sleep(300);
     assert.ok(player.position > frozen + 0.2, 'position should advance after resume');
     assert.strictEqual(finished, 0, 'onFinish fired on pause');
@@ -62,7 +71,7 @@ async function main() {
     player.seek(5);
     assert.strictEqual(player.state, PlayerState.Paused);
     assert.ok(Math.abs(player.position - 5) < 0.01, 'seek updates position');
-    if (process.platform !== 'win32') assert.ok(stat(long).startsWith('T'), 'seek while paused stays stopped');
+    await until(() => isPaused(long), 'seek while paused stays paused');
     player.seek(999);
     assert.ok(Math.abs(player.position - 10) < 0.2, 'seek clamps to duration');
     player.seek(8);
