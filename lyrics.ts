@@ -1,3 +1,4 @@
+import { log } from './log';
 import type { Track } from './fetcher';
 
 export interface LyricLine {
@@ -129,12 +130,52 @@ export class LyricsClient {
             }
         }
 
-        const query = [track.artist, track.title].filter(Boolean).join(' ');
-        if (!query) return [];
-        const params = new URLSearchParams({ q: query });
-        const found = await this.request<LyricsRecord[]>(`/api/search?${params}`, signal);
-        const result = rankLyrics(track, Array.isArray(found) ? found : []);
-        this.cache.set(key, result);
+        // Search by title+artist; if 0 raw hits and artist was included, retry title-only (uploader ≠ artist).
+        const searchFor = async (title: string, t: Track): Promise<LyricsCandidate[]> => {
+            const q = [t.artist, title].filter(Boolean).join(' ');
+            log('lyrics:search', { q });
+            let raw = await this.request<LyricsRecord[]>(`/api/search?${new URLSearchParams({ q })}`, signal);
+            if (t.artist && (!Array.isArray(raw) || !raw.length)) {
+                log('lyrics:search:no_artist_retry', { q: title });
+                raw = await this.request<LyricsRecord[]>(`/api/search?${new URLSearchParams({ q: title })}`, signal);
+            }
+            const ranked = rankLyrics(t, Array.isArray(raw) ? raw : []);
+            log('lyrics:search:result', { title, ranked: ranked.length, top: ranked[0]?.score, trackName: ranked[0]?.record.trackName });
+            return ranked;
+        };
+
+        if (!track.title) return [];
+        let result = await searchFor(track.title, track);
+
+        const needsBetter = () => !result.length || result[0].score < 0.72;
+        const keepBetter = (candidate: LyricsCandidate[]) => {
+            if (candidate.length && (!result.length || candidate[0].score > result[0].score)) result = candidate;
+        };
+
+        // Fallback 1: strip trailing parentheticals like "(with Lyrics)", "(Official Video)" and retry.
+        if (needsBetter()) {
+            const cleanTitle = track.title.replace(/\s*[\(\[][^\)\]]+[\)\]]\s*$/g, '').trim();
+            if (cleanTitle && cleanTitle !== track.title) {
+                log('lyrics:fallback1', { cleanTitle });
+                keepBetter(await searchFor(cleanTitle, { ...track, title: cleanTitle }));
+            }
+        }
+
+        // Fallback 2: extract leaf title after last " - " ("Game - Song Title" YouTube format).
+        if (needsBetter()) {
+            const base = track.title.replace(/\s*[\(\[][^\)\]]+[\)\]]\s*$/g, '').trim();
+            const dashIdx = base.lastIndexOf(' - ');
+            if (dashIdx >= 0) {
+                const leafTitle = base.slice(dashIdx + 3).trim();
+                if (leafTitle && leafTitle !== base) {
+                    log('lyrics:fallback2', { leafTitle });
+                    keepBetter(await searchFor(leafTitle, { ...track, title: leafTitle }));
+                }
+            }
+        }
+
+        log('lyrics:final', { title: track.title, result: result.length, top: result[0]?.score, trackName: result[0]?.record.trackName });
+        if (result.length) this.cache.set(key, result); // don't cache misses so the next attempt retries
         return result;
     }
 
