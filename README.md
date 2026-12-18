@@ -20,6 +20,18 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
 - `n` skips to the next queued song. **Play Song** plays now and keeps the queue; **Play Playlist** replaces the queue with the playlist.
 - The queue lives in memory only; it is empty after a restart.
 
+## Progressive playback (experimental)
+
+Set `SOUNDBOUND_PROGRESSIVE=1` before starting to play full, range-capable audio sources through a pipe while the complete file downloads into the cache. Partial YouTube URLs and HLS sources continue to use the existing preview/download path. During pipe playback, pause or seek stops the pipe and waits for the cached file before resuming.
+
+```sh
+SOUNDBOUND_PROGRESSIVE=1 npm start
+```
+
+The default remains the preview-then-file path until progressive playback has been measured across real sources. See [the design and limits](docs/progressive-playback.md).
+
+To compare first-range, preview, and full-download timings for one query, run `npx tsx scripts/bench-progressive.ts` (`BENCH_QUERY` overrides the default). The benchmark makes one full download for each path and reports byte readiness, not audible latency.
+
 ## Controls
 
 - Main menu: left/right to move, enter to select.
@@ -28,6 +40,7 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
 - Play/pause media key works globally. macOS needs the terminal app to be allowed under
   System Settings → Privacy & Security → Accessibility (and Input Monitoring); without it the key is ignored and the rest still works.
 - Volume changes apply from the next song.
+- Press l on the main screen or choose Lyrics to view timed lyrics for the current track. Use left/right to seek; the current line follows playback. LRCLIB is queried on demand and candidates are shown when metadata matching is uncertain.
 
 ## Scripts
 

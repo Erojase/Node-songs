@@ -17,7 +17,7 @@ const fake = path.join(tmp, 'fake-ytdlp.sh');
 fs.writeFileSync(fake, `#!/bin/bash
 echo x >> "${countFile}"
 if [[ " $* " == *" -O "* ]]; then # extraction (search or watch url)
-  printf 'abc123\\nSong Title\\n61\\n%s\\n' "$FAKE_URL"
+  printf 'abc123\\nSong Title\\nArtist Name\\n61\\n%s\\n' "$FAKE_URL"
 else
   while [[ $# -gt 0 ]]; do [[ "$1" == -o ]] && out="$2"; shift; done
   sleep 0.2; echo data > "$(echo "$out" | sed 's/%(ext)s/m4a/')"
@@ -47,6 +47,7 @@ async function main() {
     assert.strictEqual(calls(), 1, 'concurrent resolves share one yt-dlp call');
     assert.deepStrictEqual(a, b);
     assert.strictEqual(a.durationSec, 61);
+    assert.strictEqual(a.artist, 'Artist Name');
     assert.strictEqual(a.webUrl, 'https://www.youtube.com/watch?v=abc123');
     await f.resolve(' HELLO world ');
     assert.strictEqual(calls(), 1, 'repeat hits cache');
@@ -54,7 +55,7 @@ async function main() {
     await assert.rejects(f.resolve('   '), /Empty/);
 
     // stale entry keeps id/title but loses streamUrl
-    const cf = path.join(dir, 'search-cache.v3.json');
+    const cf = path.join(dir, 'search-cache.v4.json');
     const j = JSON.parse(fs.readFileSync(cf, 'utf8'));
     j['hello world'].at = Date.now() - 2 * 3600e3;
     fs.writeFileSync(cf, JSON.stringify(j));
