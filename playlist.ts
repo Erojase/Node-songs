@@ -1,6 +1,7 @@
 import path from "path";
-import fs from 'fs';
-import { Player} from './player.ts';
+import fs from "fs";
+import { appDir } from "./paths";
+import type { Player } from "./player";
 
 export interface IPlaylist{
     name: string;
@@ -12,52 +13,138 @@ export interface ISong{
     link: string | undefined
 }
 
+export function safeName(name: string): string {
+    const n = typeof name === "string" ? name.trim() : "";
+    if (!/^[\w][\w \-]{0,63}$/.test(n)) throw new Error("Invalid playlist name");
+    return n;
+}
+
+export function parseSongList(text: string): string[] {
+    const seen = new Set<string>();
+    return text.split(/\r?\n/).map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#") && !seen.has(l.toLowerCase()) && !!seen.add(l.toLowerCase()));
+}
 
 export class Playlist {
 
-    private readonly _defaultPlaylistPath : string = path.resolve("./playlists");
+    private readonly dir: string;
 
     private player: Player;
 
-    constructor(player:Player) {
-        if (!fs.existsSync(this._defaultPlaylistPath)) {
-            fs.mkdirSync(this._defaultPlaylistPath);
-        }
+    constructor(player: Player, dir: string = path.join(appDir, "playlists")) {
+        this.dir = dir;
+        fs.mkdirSync(this.dir, { recursive: true });
         this.player = player;
     }
 
-    public CreatePlaylist(name:string): void {
-        let playlist: IPlaylist = {
-            name: name,
-            songs: []
-        }
-
-        fs.writeFileSync(this._defaultPlaylistPath+"/"+name+".json", JSON.stringify(playlist));
+    private file(name: string): string {
+        return path.join(this.dir, safeName(name) + ".json");
     }
 
-    public ListPlaylists(): string[]{
-        let playlists = fs.readdirSync(this._defaultPlaylistPath);
-        return playlists.map((filename) => filename.split(".")[0]);
+    private load(name: string): IPlaylist {
+        const corrupt = new Error(`Playlist "${name}" is corrupt`);
+        let data: unknown;
+        try {
+            data = JSON.parse(fs.readFileSync(this.file(name), "utf-8"));
+        } catch {
+            throw corrupt;
+        }
+        if (!data || !Array.isArray((data as IPlaylist).songs)) throw corrupt;
+        return data as IPlaylist;
     }
 
-    public async AddSong(playlistName: string, song:string) {
-        console.log("Adding song "+song);
-        if (!fs.existsSync(this._defaultPlaylistPath+"/"+playlistName+".json")) {
-            this.CreatePlaylist(playlistName.toString());
-        }
-        let list:IPlaylist = JSON.parse(fs.readFileSync(this._defaultPlaylistPath+"/"+playlistName+".json", { encoding: "utf-8"}));
-        let url = await this.player.searchUrl(song);
-        list.songs.push({
-            name: song,
-            link: url
-        });
-        fs.writeFileSync(this._defaultPlaylistPath+"/"+playlistName+".json", JSON.stringify(list));
+    // write-then-rename so a crash never leaves a half-written playlist
+    private save(name: string, list: IPlaylist): void {
+        const file = this.file(name);
+        fs.writeFileSync(file + ".tmp", JSON.stringify(list));
+        fs.renameSync(file + ".tmp", file);
+    }
+
+    public CreatePlaylist(name: string): boolean {
+        const file = this.file(name);
+        if (fs.existsSync(file)) return false;
+        const playlist: IPlaylist = { name: safeName(name), songs: [] };
+        this.save(name, playlist);
         return true;
     }
 
-    public PlayPlaylist(playlistName: string){
-        
+    public ListPlaylists(): string[] {
+        return fs.readdirSync(this.dir)
+            .filter((f) => f.endsWith(".json") && f.length > 5)
+            .map((f) => f.slice(0, -5))
+            .sort();
     }
 
+    public async AddSong(playlistName: string, song: string): Promise<boolean> {
+        this.file(playlistName); // validate before any side effect
+        this.CreatePlaylist(playlistName);
+        const list = this.load(playlistName);
+        if (list.songs.some((s) => s.name.toLowerCase() === song.toLowerCase())) return false;
+        const url = await this.player.searchUrl(song);
+        list.songs.push({ name: song, link: url });
+        this.save(playlistName, list);
+        return true;
+    }
+
+    public GetSongs(playlistName: string): ISong[] {
+        return this.load(playlistName).songs;
+    }
+
+    public RemoveSong(playlistName: string, index: number): boolean {
+        const list = this.load(playlistName);
+        if (!Number.isInteger(index) || index < 0 || index >= list.songs.length) return false;
+        list.songs.splice(index, 1);
+        this.save(playlistName, list);
+        return true;
+    }
+
+    public MoveSong(playlistName: string, from: number, to: number): boolean {
+        const list = this.load(playlistName);
+        const ok = (i: number) => Number.isInteger(i) && i >= 0 && i < list.songs.length;
+        if (!ok(from) || !ok(to)) return false;
+        list.songs.splice(to, 0, ...list.songs.splice(from, 1));
+        this.save(playlistName, list);
+        return true;
+    }
+
+    public RenamePlaylist(oldName: string, next: string): boolean {
+        const from = this.file(oldName);
+        const to = this.file(next);
+        if (!fs.existsSync(from) || fs.existsSync(to)) return false;
+        const list = this.load(oldName);
+        list.name = safeName(next);
+        this.save(next, list);
+        fs.unlinkSync(from);
+        return true;
+    }
+
+    public DeletePlaylist(name: string): boolean {
+        const file = this.file(name);
+        if (!fs.existsSync(file)) return false;
+        fs.unlinkSync(file);
+        return true;
+    }
+
+    public Shuffled(playlistName: string, rng: () => number = Math.random): ISong[] {
+        const a = this.load(playlistName).songs.slice();
+        for (let i = a.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            [a[i], a[j]] = [a[j], a[i]];
+        }
+        return a;
+    }
+
+    public async ImportSongs(playlistName: string, names: string[]):
+        Promise<{ added: number; skipped: number; failed: { name: string; error: string }[] }> {
+        const res = { added: 0, skipped: 0, failed: [] as { name: string; error: string }[] };
+        for (const name of names) {
+            try {
+                if (await this.AddSong(playlistName, name)) res.added++; else res.skipped++;
+            } catch (e) {
+                res.failed.push({ name, error: e instanceof Error ? e.message : String(e) });
+            }
+        }
+        return res;
+    }
 
 }

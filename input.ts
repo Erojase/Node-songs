@@ -1,54 +1,73 @@
+import readline from "readline";
 import { KEYS } from "./keys";
 
-var keypress = require('keypress');
+export interface Key {
+    name: string; // readline key name ("left", "return", "a", ...), "" when unnamed
+    ch: string;   // printable character, "" for non-printable keys
+    ctrl?: boolean;
+}
 
 export class Input {
 
-    private stdin: NodeJS.ReadStream & {
-        fd: 0;
-    }
+    // keystrokes that arrive while nobody is waiting (fast typing, paste) are queued, not dropped
+    private queue: Key[] = [];
+    private waiter: ((k: Key) => void) | undefined;
 
-    constructor() {
-        keypress(process.stdin);
-        this.stdin = process.stdin;
-        this.stdin.setRawMode(true);
-        this.stdin.resume();
-        this.stdin.setEncoding('utf8');
-    }
-
-    public async getCharacter() {
-        return new Promise<string>((resolve, reject) => {
-            process.stdin.once('keypress', function (ch, key) {
-                if (key && key.ctrl && key.name == 'c') {
-                    process.exit();
-                }
-                resolve(key.name);
-                return;
-            });
+    /** Puts the terminal in raw mode. Call once, explicitly: needs an interactive TTY. */
+    public init() {
+        const stdin = process.stdin;
+        if (!stdin.isTTY) throw new Error("An interactive terminal is required");
+        readline.emitKeypressEvents(stdin);
+        stdin.setRawMode(true);
+        stdin.resume();
+        stdin.on("keypress", (ch: string | undefined, key: readline.Key | undefined) => {
+            if (key?.ctrl && key.name === "c") process.exit();
+            const printable = !!ch && ch.length === 1 && ch >= " " && !key?.ctrl && !key?.meta;
+            this.push({ name: key?.name ?? "", ch: printable ? ch! : "", ctrl: !!key?.ctrl });
         });
+        process.on("exit", () => stdin.isTTY && stdin.setRawMode(false));
     }
 
-    public async getWord() {
+    private push(k: Key) {
+        if (this.waiter) {
+            const w = this.waiter;
+            this.waiter = undefined;
+            w(k);
+        } else {
+            this.queue.push(k);
+        }
+    }
+
+    public getKey(): Promise<Key> {
+        const k = this.queue.shift();
+        if (k) return Promise.resolve(k);
+        return new Promise((resolve) => { this.waiter = resolve; });
+    }
+
+    /**
+     * Reads a line. Escape cancels and returns "". With `onChange` the caller draws the text
+     * (called with the current text after every edit); without it the text is echoed to stdout.
+     */
+    public async getWord(onChange?: (text: string) => void): Promise<string> {
         let word = "";
-        let exit = false;
-        return new Promise<string>(async (resolve, reject) => {
-            while (!exit) {
-                let char = await this.getCharacter();              
-                if (char == "return") {
-                    exit = true;
-                }else if (char == "backspace") {
-                    word = word.substring(0, word.length-1);
-                } else if (char == "space") {
-                    word += " ";
-                    process.stdout.write(" ");
-                } else {
-                    word += char;
-                    process.stdout.write(char);
-                }
+        const set = (w: string, echo: string) => {
+            word = w;
+            if (onChange) onChange(word);
+            else if (echo) process.stdout.write(echo);
+        };
+        for (;;) {
+            const { name, ch, ctrl } = await this.getKey();
+            if (name === KEYS.ENTER || name === "enter") break;
+            if (name === KEYS.ESCAPE) { word = ""; break; }
+            if (name === KEYS.BACKSPACE) {
+                if (word) set(word.slice(0, -1), "\b \b");
+            } else if (ctrl && name === "u") {
+                set("", "");
+            } else if (ch) {
+                set(word + ch, ch);
             }
-            process.stdout.write("\n");
-            resolve(word);
-            return;
-        });
+        }
+        if (!onChange) process.stdout.write("\n");
+        return word.trim();
     }
 }

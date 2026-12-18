@@ -1,24 +1,52 @@
-#! /bin/bash
+#!/usr/bin/env bash
+# Downloads yt-dlp, ffmpeg and ffplay (macOS) into ./resources, verifying sha256.
+# Existing binaries are kept; pass --force to re-download.
+set -euo pipefail
 
-YTDLP_URL="https://github.com/yt-dlp/yt-dlp/releases/download/2025.02.19/yt-dlp.exe"
+# always work from the project root, whatever the caller's cwd
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-FFMPEG_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+YTDLP_VERSION="2026.10.26"
+# onedir build: the single-file yt-dlp_macos re-extracts itself on every run and macOS re-verifies it each time (~13s per call)
+YTDLP_URL="https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_macos.zip"
+YTDLP_SHA256="20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1"
 
-mkdir -p ../resources
+FFMPEG_URL="https://evermeet.cx/ffmpeg/ffmpeg-9.0.2.zip"
+FFMPEG_SHA256="4acc0be580f9b2788029eb7bd4d645ff87968911b0a62aeeb3940d42d54558d5"
 
-rm -rf ../resources/*
+FFPLAY_URL="https://evermeet.cx/ffmpeg/ffplay-9.0.2.zip"
+FFPLAY_SHA256="4077ee5f0361bdfb994ff0205c95aded5301db6f8b02d2068a2fb6505793dc93"
 
-cd ../resources/
+[[ "${1:-}" == "--force" ]] && rm -rf resources
 
-curl -O -L ${YTDLP_URL}
-curl -O -L ${FFMPEG_URL}
+mkdir -p resources
+cd resources
 
-unzip \*.zip
+# fetch <url> <sha256> <outfile>
+fetch() {
+    curl -fsSL "$1" -o "$3"
+    echo "$2  $3" | shasum -a 256 -c - >/dev/null || { echo "checksum mismatch: $3" >&2; rm -f "$3"; exit 1; }
+}
 
-rm -rf *.zip
 
-mv ffmpeg-master-latest-win64-gpl/bin/ffplay.exe ffplay.exe
-mv ffmpeg-master-latest-win64-gpl/bin/ffmpeg.exe ffmpeg.exe
+# fetch_zip <tool> <url> <sha256> [marker]  (marker: path whose existence means "already installed")
+fetch_zip() {
+    [[ -e ${4:-$1} ]] && return
+    fetch "$2" "$3" "$1.zip"
+    unzip -oq "$1.zip"
+    rm -f "$1.zip"
+    chmod +x "$1"
+}
 
-rm -rf ffmpeg-master-latest-win64-gpl
+rm -f yt-dlp_macos.zip
+[[ -d _internal ]] || rm -f yt-dlp_macos # drop a leftover single-file build
+fetch_zip yt-dlp_macos "$YTDLP_URL" "$YTDLP_SHA256" _internal
 
+fetch_zip ffmpeg "$FFMPEG_URL" "$FFMPEG_SHA256"
+fetch_zip ffplay "$FFPLAY_URL" "$FFPLAY_SHA256"
+
+# first run of a new binary is slow (macOS verification, ~14s); pay it here instead of on the first search
+./yt-dlp_macos --version >/dev/null
+
+# ponytail: evermeet ffmpeg builds are x86_64 only (Rosetta on Apple Silicon); swap source if arm64 native is needed
+echo "resources ready"

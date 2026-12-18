@@ -1,0 +1,131 @@
+import type { Track } from "./fetcher";
+import type { Player } from "./player";
+
+export type ItemState = "queued" | "preparing" | "ready" | "failed";
+
+export interface QueueItem {
+    label: string;
+    link?: string; // saved watch URL (playlist songs); label is searched otherwise
+    state: ItemState;
+    error?: string;
+    track?: Track;
+    job?: Promise<void>;
+}
+
+type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery">;
+
+const LOOKAHEAD = 3; // songs prepared ahead of the current one (a long playlist is not downloaded in one go)
+
+/** Live queue: upcoming songs download one at a time while the current one plays, then play back to back. */
+export class Queue {
+    public current: QueueItem | undefined;
+    public readonly upcoming: QueueItem[] = [];
+
+    private gen = 0; // bumped on every switch of the current song; stale async work compares against it
+    private pumping = false;
+
+    constructor(private player: PlayerLike, private onChange: () => void, private onError: (msg: string) => void) { }
+
+    /** Line a song up. Starts right away when nothing is playing. */
+    public add(label: string, link?: string) {
+        this.upcoming.push({ label, link, state: "queued" });
+        if (!this.current) this.advance();
+        else {
+            this.pump();
+            this.onChange();
+        }
+    }
+
+    /** Play now, keeping the rest of the queue. */
+    public playNow(label: string, link?: string) {
+        this.upcoming.unshift({ label, link, state: "queued" });
+        this.advance();
+    }
+
+    /** Skip to the next song. False when nothing is queued. */
+    public next(): boolean {
+        if (!this.upcoming.length) return false;
+        this.advance();
+        return true;
+    }
+
+    public remove(index: number) {
+        this.upcoming.splice(index, 1);
+        this.pump();
+        this.onChange();
+    }
+
+    public clear() {
+        this.upcoming.length = 0;
+        this.onChange();
+    }
+
+    private advance() {
+        const item = this.upcoming.shift();
+        const gen = ++this.gen;
+        this.current = item;
+        this.onChange();
+        if (!item) return;
+        this.start(item, gen);
+        this.pump();
+    }
+
+    private async start(item: QueueItem, gen: number) {
+        const onFinish = () => { if (gen === this.gen) this.advance(); };
+        try {
+            if (item.job) {
+                await item.job; // look-ahead already prepared (or is preparing) it: play the finished file
+                if (gen !== this.gen) return; // replaced while preparing
+                await this.player.playPrepared(item.track!, onFinish);
+            } else {
+                // Not prepared: play straight from the query so a slow start can use the instant preview.
+                const id = item.link?.split("v=")[1];
+                item.state = "preparing";
+                item.job = this.player.playQuery(id ? { id } : { keyword: item.label }, onFinish);
+                this.onChange();
+                await item.job;
+                item.state = "ready";
+            }
+        } catch (e) {
+            if (gen !== this.gen) return;
+            item.state = "failed";
+            this.onError(`${item.label}: ${(e as Error).message}`);
+            this.advance();
+        }
+    }
+
+    // One shared job per item, so look-ahead and "reached the front" never download twice.
+    private prepare(item: QueueItem): Promise<void> {
+        return item.job ??= (async () => {
+            item.state = "preparing";
+            this.onChange();
+            try {
+                const id = item.link?.split("v=")[1];
+                item.track = await this.player.prepare(id ? { id } : { keyword: item.label });
+                item.state = "ready";
+            } catch (e) {
+                item.state = "failed";
+                item.error = (e as Error).message;
+                throw e;
+            } finally {
+                this.onChange();
+            }
+        })();
+    }
+
+    // Sequential on purpose: parallel extractions get throttled/rejected. The song being waited on goes first.
+    private async pump() {
+        if (this.pumping) return;
+        this.pumping = true;
+        try {
+            for (;;) {
+                await this.current?.job?.catch(() => { /* handled in start() */ });
+                const item = this.upcoming.slice(0, LOOKAHEAD).find((i) => i.state === "queued");
+                if (!item) break;
+                await this.prepare(item).catch(() => { /* surfaced when the item is reached */ });
+            }
+        } finally {
+            this.pumping = false;
+        }
+    }
+}

@@ -1,9 +1,15 @@
-export class KEYS {
-    public static play_pause = "VK_MEDIA_PLAY_PAUSE"
-
-    public static LEFT = "left";
-    public static RIGHT = "right";
-    public static UP = "up";
-    public static DOWN = "down";
-    public static ENTER = "return";
-}
+export const KEYS = {
+    play_pause: "VK_MEDIA_PLAY_PAUSE", // raw name as reported by node-global-key-listener
+    LEFT: "left",
+    RIGHT: "right",
+    UP: "up",
+    DOWN: "down",
+    PAGEUP: "pageup",
+    PAGEDOWN: "pagedown",
+    HOME: "home",
+    END: "end",
+    ENTER: "return",
+    ESCAPE: "escape",
+    SPACE: "space",
+    BACKSPACE: "backspace",
+} as const;

@@ -3,18 +3,22 @@
   "version": "1.0.0",
   "main": "index.ts",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "tsx index.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "bash utils/compile.sh",
+    "test": "tsc --noEmit && tsx scripts/input-check.ts && tsx scripts/ui-check.ts && tsx scripts/lyrics-check.ts && tsx scripts/playlist-check.ts && tsx scripts/player-check.ts && tsx scripts/preview-check.ts && tsx scripts/progressive-player-check.ts && tsx scripts/hotkeys-check.ts && tsx scripts/fetcher-check.ts && tsx scripts/progressive-check.ts && tsx scripts/queue-check.ts && tsx scripts/resolver-check.ts"
   },
-  "author": "",
-  "license": "ISC",
-  "description": "",
+  "description": "Terminal music player: YouTube search, wav cache, playlists",
   "dependencies": {
-    "keypress": "^0.2.1",
-    "node-global-key-listener": "^0.3.0",
-    "node-wav-player": "^1.0.0"
+    "node-global-key-listener": "^0.3.0"
   },
   "devDependencies": {
-    "@types/keypress": "^2.0.30",
-    "@types/node": "^22.13.10"
-  }
+    "@types/node": "^22.13.10",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "youtubei.js": "^18.3.0"
+  },
+  "private": true,
+  "license": "ISC"
 }
