@@ -1,8 +1,6 @@
 import { Candidate, Resolver } from '../resolver';
 import { AudiusSource } from './audius';
-import { DeezerPreviewSource } from './deezer';
 import { InternetArchiveSource } from './internetarchive';
-import { ItunesPreviewSource } from './itunes';
 import { JamendoSource } from './jamendo';
 import { SoundCloudSource } from './soundcloud';
 import { YoutubeiSource } from './youtubei';
@@ -13,7 +11,8 @@ import { YtDlpYoutubeSource } from './youtube-ytdlp';
  *  - youtubei.js (~0.9s) first; SoundCloud and yt-dlp are hedged in if it is slow or fails.
  *  - SoundCloud only counts when title/artist match the query (its top hits are often edits/remixes).
  *  - Last resort (only when every full source failed), match-checked: Audius, Internet Archive (and Jamendo with a key).
- *  - Previews: Deezer (~0.2s), then iTunes.
+ *  - Preview: youtubei partial URL only (first ~1MB from byte 0). Deezer/iTunes chorus clips removed
+ *    because they start mid-song and produce a wrong position when the full file swaps in.
  */
 export function defaultResolver(): Resolver {
     const lastResort: Candidate[] = [
@@ -28,9 +27,5 @@ export function defaultResolver(): Resolver {
             { source: new YtDlpYoutubeSource(), hedgeMs: 3000 },
         ],
         lastResort,
-        previews: [
-            { source: new DeezerPreviewSource(), hedgeMs: 0, minMatch: 0.5 },
-            { source: new ItunesPreviewSource(), hedgeMs: 0, minMatch: 0.5 },
-        ],
     });
 }

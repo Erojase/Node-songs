@@ -19,13 +19,16 @@ There is no test framework and no linter. Each `scripts/*-check.ts` is a plain `
 
 ## Architecture
 
+- Synced lyrics use lyrics.ts for LRCLIB requests, metadata ranking, and LRC parsing. Track.artist is retained from sources for matching; Player.currentTrack updates the menu when the selected track changes. The lyrics screen follows Player.position and caches results in memory for the session.
+
 Data flow: `Input` (raw keys) → `Menu` (screens, rendering in `ui.ts`) → `Queue` (sequencing) → `Player` (ffplay process) → `Fetcher` (cache, downloads) → `Resolver` (races the music sources in `sources/`).
 
 - `index.ts` only wires things together: `Input.init()`, a `Player` whose `onChange` calls `menu.refresh()`, `startHotkeys(player)`, then `menu.run()`.
 - `Queue` owns the current song and the upcoming list. It prepares (resolves and downloads) the next 3 songs one at a time while the current one plays, and advances on the player's finish callback. A `gen` counter discards stale async work when the current song is replaced (`playNow`, skip). A cold current song is started with `player.playQuery` so the instant preview can kick in. Playlists are played by loading them into the queue.
 - `Player` is the ffplay process state machine (`Idle`/`Paused`/`Playing`). `onFinish` fires only on a natural end, never on pause, replace or kill. `playQuery` starts the full file if it is ready within `previewDelayMs` (1.5s), otherwise plays `fetcher.preview()` and swaps to the full file at the same position when it arrives. `position` is wall time counted from `START_LAG_S` after spawn, not polled.
+- `SOUNDBOUND_PROGRESSIVE=1` opts cold full, non-HLS range sources into pipe playback while `Fetcher` writes an atomic cache file. Partial/HLS sources are excluded. Pause/seek abort the pipe and fall back to a complete local file before resuming; queue look-ahead still downloads complete files. See `docs/progressive-playback.md`.
 - `Resolver` (`resolver.ts`) turns a query into a playable `SourceHit`: sources are raced with hedged starts (a later source starts after `hedgeMs`, or at once if the earlier ones fail), every stream URL is probed with a 1-byte Range request, per-source health trips a circuit breaker, and last-resort sources only run when everything else failed and only with a title/artist match check. `sources/index.ts` holds the production order. Sources implement `Source` from `sources/types.ts`.
-- `Fetcher` caches query results in `temp/audio/search-cache.v3.json` and files as `temp/audio/<id>.<ext>` (YouTube ids are bare, other sources are `<source>-<id>`). Downloads use `.part` names and are renamed when done; concurrent requests for the same id share one promise.
+- `Fetcher` caches query results in `temp/audio/search-cache.v4.json` and files as `temp/audio/<id>.<ext>` (YouTube ids are bare, other sources are `<source>-<id>`). Downloads use `.part` names and are renamed when done; concurrent requests for the same id share one promise.
 - `Menu` is a single screen-render loop. `show()` sets the repaint target, and a 250ms ticker repaints only while something plays. `key()` handles the global keys (space, +/-, n, q) before returning a key to the current screen. `select()` takes either a list or a function, so the queue screen updates live.
 - `paths.ts` exports `appDir`: the executable's directory in a `pkg` build, else the source dir. Everything on disk (`resources/`, `temp/`, `playlists/`) resolves from it, because `__dirname` inside a packaged binary is a read-only snapshot.
 - `hotkeys.ts` is the global shortcut listener (`node-global-key-listener`). It is optional: failures go to `hotkeys.log`, never to the raw-mode terminal.
@@ -43,7 +46,7 @@ Data flow: `Input` (raw keys) → `Menu` (screens, rendering in `ui.ts`) → `Qu
 - **Pause kills ffplay and resume respawns it at the saved offset.** `SIGSTOP` is available behind `SOUNDBOUND_SIGSTOP=1` but makes macOS repeat the last buffered second, so it is off by default.
 - **ffplay's `-volume` is startup-only.** A volume change applies from the next launch (the UI says so).
 - **The macOS media key is not visible** to `node-global-key-listener` (no media keys in its table). The working global control is Ctrl+Alt+Space; `HOTKEY_DEBUG=1` logs real key names. See `docs/hotkeys.md`.
-- **The search cache filename is versioned** (`.v3`). Bump it if the cached `Track` shape changes.
+- **The search cache filename is versioned** (`.v4`). Bump it if the cached `Track` shape changes.
 - **Don't hammer YouTube in tests.** About 60 extractions in an hour made results flaky and noisy. Live tests should use volume 0.
 
 ## Testing the TUI

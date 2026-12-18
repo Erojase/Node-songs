@@ -2,7 +2,8 @@ import { ChildProcess, spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { appDir } from './paths';
-import { Fetcher, Track } from './fetcher';
+import { Fetcher, ProgressiveFile, Track } from './fetcher';
+import { log } from './log';
 
 export enum PlayerState {
     Idle = 0,
@@ -43,12 +44,14 @@ export interface FetcherLike {
     cachedFile(t: Track): string | undefined;
     ensureFile(t: Track): Promise<string>;
     prefetch(t: Track): void;
+    progressiveFile?(t: Track): Promise<ProgressiveFile | undefined>;
     /** ~30s clip already downloaded to a local file (fast); undefined = none. */
     preview?(q: string): Promise<{ track: Track; file: string } | undefined>;
 }
 
 // Preview playback in progress; the full file is swapped in when ready (see playQuery).
 interface Pending { failed: boolean }
+interface Streaming { track: Track; file: ProgressiveFile; naturalEnd: boolean; recovering: boolean }
 
 export class Player {
     private readonly dir = path.join(appDir, 'temp');
@@ -60,6 +63,7 @@ export class Player {
     // Preview clip ended before the full file was ready: state stays Playing (the user did not pause, and a
     // paused/idle state would look wrong or make the menu think the song finished), position frozen at the clip end.
     private waiting = false;
+    private streaming: Streaming | undefined;
 
     // ffplay's CLI only sets startup volume, so changes apply on the next launch/seek.
     public volume = 100;
@@ -71,11 +75,22 @@ export class Player {
     private proc: ChildProcess | undefined = undefined;
     private playerState = PlayerState.Idle;
     private currentSongPath = '';
+    private activeTrack: Track | undefined;
     private finishCallback: () => void = () => {};
     private reqId = 0;
 
     public get state(): PlayerState {
         return this.playerState;
+    }
+
+    /** Metadata for the currently selected track, when playback came from a resolved/queued item. */
+    public get currentTrack(): Track | undefined {
+        return this.activeTrack;
+    }
+
+    private setCurrentTrack(track: Track | undefined): void {
+        this.activeTrack = track;
+        this.onChange();
     }
 
     /** Seconds into the current song (frozen while paused, 0 when idle). */
@@ -96,6 +111,17 @@ export class Player {
         let t = Math.max(0, seconds);
         if (this.durationSec !== undefined) t = Math.min(t, this.durationSec);
         if (this.waiting) { this.basePos = t; this.onChange(); return; } // clip ended, nothing playing yet
+        if (this.streaming) {
+            const active = this.streaming;
+            this.basePos = t;
+            this.waiting = true;
+            this.stopProc();
+            active.file.cancel();
+            active.file.input.destroy();
+            this.recoverProgressive(active);
+            this.onChange();
+            return;
+        }
         const paused = this.playerState === PlayerState.Paused;
         if (paused && !canStop) { this.basePos = t; this.onChange(); return; } // Windows: resume() spawns at basePos
         this.launch(t, paused);
@@ -148,39 +174,122 @@ export class Player {
         if (this.pv) { this.finishCallback = () => {}; this.pv = undefined; this.waiting = false; } // old preview is replaced
         const q = item.id ? this.ytUrlPrefix + item.id : item.keyword ?? '';
         let track: Track | undefined;
-        type Out = { v: { track: Track; file: string } } | { e: unknown };
+        type Value = { track: Track; file: string } | { track: Track; progressive: ProgressiveFile };
+        type Out = { v: Value } | { e: unknown };
         const outcome: Promise<Out> = (async () => {
             track = await this.fetcher.resolve(q);
-            return { track, file: this.fetcher.cachedFile(track) ?? await this.fetcher.ensureFile(track) };
+            if (req === this.reqId) this.setCurrentTrack(track);
+            const cached = this.fetcher.cachedFile(track);
+            if (cached) return { track, file: cached };
+            if (process.env.SOUNDBOUND_PROGRESSIVE === '1') {
+                const progressive = await this.fetcher.progressiveFile?.(track);
+                if (progressive) return { track, progressive };
+            }
+            return { track, file: await this.fetcher.ensureFile(track) };
         })().then((v): Out => ({ v }), (e): Out => ({ e }));
         let res: Out | undefined;
         void outcome.then(o => { res = o; });
         const startFull = (o: Out) => {
             if (req !== this.reqId) return;
             if ('e' in o) throw o.e;
-            this.begin(o.v.file, onFinish, o.v.track.durationSec);
+            if ('progressive' in o.v) this.beginProgressive(o.v.track, o.v.progressive, onFinish);
+            else this.begin(o.v.file, onFinish, o.v.track.durationSec);
         };
         const first = await Promise.race([outcome, new Promise<undefined>(r => setTimeout(r, this.previewDelayMs))]);
         if (first) return startFull(first);
+        log('play:preview_wait', { q, req });
         let pv: { track: Track; file: string } | undefined;
         try { pv = await this.fetcher.preview?.(q); } catch { /* no preview: wait for the full file */ }
         if (req !== this.reqId) return;
-        if (!pv || res) return startFull(res ?? await outcome);
+        if (!pv || res) {
+            log('play:no_preview', { q, reason: pv ? 'full_ready' : 'none', req });
+            return startFull(res ?? await outcome);
+        }
+        log('play:preview_start', { q, file: pv.file.slice(-40), req });
         const pending: Pending = { failed: false };
         this.begin(pv.file, onFinish, (track as Track | undefined)?.durationSec);
         this.pv = pending;
         void outcome.then(o => this.onFull(pending, req, o));
     }
 
+    private beginProgressive(track: Track, file: ProgressiveFile, onFinish: () => void): void {
+        this.stopStreaming();
+        this.pv = undefined;
+        this.waiting = false;
+        this.currentSongPath = '';
+        this.durationSec = track.durationSec;
+        this.finishCallback = onFinish;
+        const active: Streaming = { track, file, naturalEnd: false, recovering: false };
+        this.streaming = active;
+        this.launchPipe(file.input);
+
+        file.complete.then((path) => {
+            if (this.streaming !== active) return;
+            if (active.naturalEnd) { this.finishNatural(); return; }
+            this.currentSongPath = path;
+            const at = this.position;
+            this.streaming = undefined;
+            this.waiting = false;
+            if (this.playerState === PlayerState.Playing) this.launch(at, false);
+        }).catch(() => {
+            this.recoverProgressive(active);
+        });
+    }
+
+    /** Complete the seekable cache file after an interrupted pipe, then resume in the current player state. */
+    private recoverProgressive(active: Streaming): void {
+        if (this.streaming !== active || active.recovering) return;
+        active.recovering = true;
+        void this.fetcher.ensureFile(active.track).then((file) => {
+            if (this.streaming !== active) return;
+            this.currentSongPath = file;
+            const at = this.position;
+            this.streaming = undefined;
+            this.waiting = false;
+            if (this.playerState === PlayerState.Playing) this.launch(at, false);
+            else this.onChange(); // paused; resume() will launch the local file at basePos
+        }).catch(() => {
+            if (this.streaming !== active) return;
+            this.streaming = undefined;
+            this.waiting = false;
+            this.finishNatural();
+        });
+    }
+
+    private finishNatural(): void {
+        this.streaming = undefined;
+        this.waiting = false;
+        this.setState(PlayerState.Idle);
+        this.finishCallback();
+    }
+
+    private stopStreaming(): void {
+        const active = this.streaming;
+        this.streaming = undefined;
+        if (active) {
+            active.file.cancel();
+            active.file.input.destroy();
+        }
+    }
+
     // Full file settled while a preview is playing or waiting.
-    private onFull(pending: Pending, req: number, o: { v: { track: Track; file: string } } | { e: unknown }): void {
+    private onFull(pending: Pending, req: number, o: { v: { track: Track; file: string } | { track: Track; progressive: ProgressiveFile } } | { e: unknown }): void {
         if (this.pv !== pending || req !== this.reqId) return;
         if ('e' in o) {
             pending.failed = true; // let the clip finish, then finish once (see ended)
             if (this.waiting) this.ended();
             return;
         }
-        const t = this.position; // before clearing `waiting`
+        if ('progressive' in o.v) {
+            const track = o.v.track;
+            // A preview owns playback; drain the pipe while the progressive downloader finishes the cache file.
+            o.v.progressive.input.resume();
+            void o.v.progressive.complete.then(file => this.onFull(pending, req, { v: { track, file } }))
+                .catch(e => this.onFull(pending, req, { e }));
+            return;
+        }
+        const t = this.waiting ? 0 : this.position; // preview ended before full file: restart from 0
+        log('play:swap', { at: Math.round(t * 10) / 10, was_waiting: this.waiting, file: o.v.file.slice(-40) });
         this.pv = undefined;
         this.waiting = false;
         this.currentSongPath = o.v.file;
@@ -189,7 +298,15 @@ export class Player {
     }
 
     // ffplay exited on its own (or failed to start).
-    private ended(): void {
+    private ended(exitCode: number | null = 0): void {
+        log('ffplay:exit', { code: exitCode, pos: Math.round(this.position * 10) / 10, state: this.streaming ? 'streaming' : this.pv ? 'preview' : 'full', waiting: this.waiting });
+        if (this.streaming) {
+            this.basePos = Math.min(this.position, this.durationSec ?? Infinity);
+            this.waiting = true;
+            if (exitCode === 0) this.streaming.naturalEnd = true;
+            this.onChange();
+            return;
+        }
         if (this.pv && !this.pv.failed) {
             this.basePos = Math.min(this.position, this.durationSec ?? Infinity);
             this.waiting = true;
@@ -199,6 +316,7 @@ export class Player {
         this.pv = undefined;
         this.waiting = false;
         this.setState(PlayerState.Idle);
+        log('play:finish', { pos: Math.round(this.basePos * 10) / 10 });
         this.finishCallback();
     }
 
@@ -219,16 +337,19 @@ export class Player {
     private async playTrack(track: Track, onFinish: () => void, req: number): Promise<void> {
         const file = this.fetcher.cachedFile(track) ?? await this.fetcher.ensureFile(track);
         if (req !== this.reqId) return;
-        this.play(file, onFinish, { durationSec: track.durationSec });
+        this.setCurrentTrack(track);
+        this.begin(file, onFinish, track.durationSec);
     }
 
     /** `source` is a local path or an http(s) URL (ffplay has no reconnect option, so streams don't auto-reconnect). */
     public play(source: string, onFinish: () => void, opts?: { startAt?: number; durationSec?: number }): void {
         this.reqId++; // invalidate any in-flight playQuery
+        this.setCurrentTrack(undefined);
         this.begin(source, onFinish, opts?.durationSec, opts?.startAt);
     }
 
     private begin(source: string, onFinish: () => void, durationSec?: number, startAt?: number): void {
+        this.stopStreaming();
         this.pv = undefined;
         this.waiting = false;
         this.currentSongPath = source;
@@ -245,6 +366,16 @@ export class Player {
     public pause(): void {
         if (this.playerState !== PlayerState.Playing) return;
         this.basePos = this.position;
+        if (this.streaming) {
+            const active = this.streaming;
+            this.waiting = true;
+            this.stopProc();
+            active.file.cancel();
+            active.file.input.destroy();
+            this.setState(PlayerState.Paused);
+            this.recoverProgressive(active);
+            return;
+        }
         if (canStop && this.proc) this.proc.kill('SIGSTOP');
         else this.stopProc(); // Windows: kill, resume respawns at basePos
         this.setState(PlayerState.Paused);
@@ -268,6 +399,7 @@ export class Player {
     }
 
     private launch(offsetSeconds: number, startPaused: boolean): void {
+        log('ffplay:spawn', { src: this.currentSongPath.slice(-50), at: Math.round(offsetSeconds * 10) / 10, paused: startPaused });
         this.stopProc();
         const p = spawn(bin('ffplay'), [
             '-loglevel', 'quiet',
@@ -282,12 +414,39 @@ export class Player {
         const done = () => {
             if (this.proc !== p) return;
             this.proc = undefined;
-            this.ended();
+            this.ended(1);
         };
-        p.on('exit', done);
+        p.on('exit', (code) => {
+            if (this.proc !== p) return;
+            this.proc = undefined;
+            this.ended(code);
+        });
         p.on('error', done);
         if (startPaused && canStop) p.kill('SIGSTOP');
         this.setState(startPaused ? PlayerState.Paused : PlayerState.Playing);
+    }
+
+    private launchPipe(input: NodeJS.ReadableStream): void {
+        this.stopProc();
+        const p = spawn(bin('ffplay'), [
+            '-loglevel', 'quiet', '-nodisp', '-autoexit', '-volume', `${this.volume}`, '-i', 'pipe:0',
+        ], { stdio: ['pipe', 'ignore', 'ignore'] });
+        this.proc = p;
+        this.basePos = 0;
+        this.wallStart = Date.now() / 1000 + START_LAG_S;
+        const done = () => {
+            if (this.proc !== p) return;
+            this.proc = undefined;
+            this.ended(1);
+        };
+        p.on('exit', (code) => {
+            if (this.proc !== p) return;
+            this.proc = undefined;
+            this.ended(code);
+        });
+        p.on('error', done);
+        input.pipe(p.stdin!);
+        this.setState(PlayerState.Playing);
     }
 
     private setState(s: PlayerState): void {

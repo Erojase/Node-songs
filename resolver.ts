@@ -55,6 +55,21 @@ export class Resolver {
         throw new Error(`No source could play "${query}"${errors.length ? ` (${errors.join('; ')})` : ''}`);
     }
 
+    /** Like resolve() but skips partial hits; partial sources trigger the next hedged source immediately.
+     *  Falls through to lastResort sources when all full sources are partial or fail. */
+    async resolveNonPartial(query: string): Promise<SourceHit | undefined> {
+        const errors: string[] = [];
+        const hit = await this.race(this.open(this.opts.full), query, errors, h => !h.partial);
+        if (hit) return hit;
+        for (const c of this.open(this.opts.lastResort ?? [])) {
+            try {
+                const h = await this.attempt(c, query);
+                if (h && !h.partial) return h;
+            } catch (e) { errors.push((e as Error).message); }
+        }
+        return undefined;
+    }
+
     /** A short clip to start playing right away, or undefined. Never throws. */
     async preview(query: string): Promise<SourceHit | undefined> {
         for (const c of this.opts.previews ?? []) {
@@ -77,7 +92,7 @@ export class Resolver {
         return ok.length ? ok : list;
     }
 
-    private race(order: Candidate[], query: string, errors: string[]): Promise<SourceHit | undefined> {
+    private race(order: Candidate[], query: string, errors: string[], accept: (h: SourceHit) => boolean = () => true): Promise<SourceHit | undefined> {
         if (!order.length) return Promise.resolve(undefined);
         return new Promise((resolve) => {
             const started = new Set<number>();
@@ -99,7 +114,7 @@ export class Resolver {
                 if (finished || started.has(i)) return;
                 started.add(i);
                 this.attempt(order[i], query).then(
-                    (h) => (h ? finish(h) : fail()),
+                    (h) => (h && accept(h) ? finish(h) : fail()),
                     (e) => { errors.push((e as Error).message); fail(); });
             };
             order.forEach((c, i) => {

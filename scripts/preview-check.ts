@@ -103,7 +103,7 @@ async function main() {
         assert.ok(Math.abs(p.position - frozen) < 0.01, 'position frozen while loading');
         f.release(full10);
         await until(() => alive(full10), 'full should start');
-        assert.ok(p.position >= frozen && p.position < frozen + 0.8);
+        assert.ok(p.position >= 0 && p.position < 0.8, `full should restart from 0, got ${p.position}`);
         p.pause();
     }
     // (e) full rejects during preview: onFinish once after preview ends
