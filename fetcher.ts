@@ -8,6 +8,7 @@ import type { SourceHit } from './sources/types';
 import { runYtDlp } from './sources/ytdlp';
 import { PassThrough } from 'stream';
 import { log } from './log';
+import { Settings } from './settings';
 
 export interface Track {
     id: string;                              // cache key and file name: bare id for YouTube, `<source>-<id>` otherwise
@@ -65,11 +66,13 @@ export class Fetcher {
     private readonly resolving = new Map<string, Promise<Track>>();
     private readonly downloading = new Map<string, Promise<string>>();
     private readonly progressing = new Map<string, Promise<string>>();
+    private readonly settings: Settings;
 
-    constructor(opts: { cacheDir?: string; resolver?: Resolver } = {}) {
+    constructor(opts: { cacheDir?: string; resolver?: Resolver; settings?: Settings } = {}) {
         this.dir = opts.cacheDir ?? path.join(appDir, 'temp', 'audio');
         this.cacheFile = path.join(this.dir, 'search-cache.v4.json'); // v4: tracks retain artist metadata for lyrics matching
         this.resolver = opts.resolver ?? defaultResolver();
+        this.settings = opts.settings ?? new Settings();
         fs.mkdirSync(this.dir, { recursive: true });
         try { this.cache = JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')); } catch { /* no/corrupt cache: start empty */ }
     }
@@ -80,7 +83,7 @@ export class Fetcher {
         const hit = this.cache[key];
         if (hit) {
             const track = { ...hit.track };
-            if (Date.now() - hit.at > STREAM_TTL_MS) delete track.streamUrl;
+            if (Date.now() - hit.at > this.settings.get('streamTtlHours') * 3_600_000) delete track.streamUrl;
             log('resolve:cache', { q: key, source: track.source, title: track.title, partial: track.partial ?? false, dur: track.durationSec });
             return Promise.resolve(track);
         }
@@ -140,7 +143,9 @@ export class Fetcher {
         if (progressive) return progressive.catch(() => this.ensureFile(track));
         let p = this.downloading.get(track.id);
         if (!p) {
-            p = this.download(track).finally(() => this.downloading.delete(track.id));
+            p = this.download(track)
+                .then(f => { this.evictBySize(); return f; })
+                .finally(() => this.downloading.delete(track.id));
             this.downloading.set(track.id, p);
         }
         return p;
@@ -213,6 +218,7 @@ export class Fetcher {
                     }
                     fs.closeSync(fd!); fd = undefined;
                     fs.renameSync(part, dest);
+                    this.evictBySize();
                     finished = true;
                     input.end();
                     return dest;
@@ -354,6 +360,25 @@ export class Fetcher {
             fs.rmSync(part, { force: true });
             log('stream:fail', { id, err: String(e), ms: Date.now() - t0 });
             throw e;
+        }
+    }
+
+    private evictBySize(): void {
+        const capBytes = this.settings.get('cacheSizeMb') * 1_048_576;
+        if (!capBytes) return; // 0 = unlimited
+        const cacheBasename = path.basename(this.cacheFile);
+        const files: { p: string; size: number; mtime: number }[] = [];
+        for (const f of fs.readdirSync(this.dir)) {
+            if (f.endsWith('.part') || f === cacheBasename) continue;
+            const p = path.join(this.dir, f);
+            try { const st = fs.statSync(p); files.push({ p, size: st.size, mtime: st.mtimeMs }); } catch { /* deleted mid-scan */ }
+        }
+        let total = files.reduce((s, f) => s + f.size, 0);
+        if (total <= capBytes) return;
+        files.sort((a, b) => a.mtime - b.mtime); // oldest first
+        for (const f of files) {
+            if (total <= capBytes) break;
+            try { fs.unlinkSync(f.p); total -= f.size; } catch { /* already gone */ }
         }
     }
 }

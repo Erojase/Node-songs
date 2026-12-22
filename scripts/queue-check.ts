@@ -33,6 +33,7 @@ function fake(delay = 20) {
             finish = onFinish;
             log.finishes.push(onFinish);
         },
+        get currentTrack(): Track | undefined { return finish ? { id: "cur", title: "cur" } : undefined; },
     };
     return { player, log, end: () => finish?.() };
 }

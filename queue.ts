@@ -12,7 +12,7 @@ export interface QueueItem {
     job?: Promise<void>;
 }
 
-type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery">;
+type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "currentTrack">;
 
 const LOOKAHEAD = 3; // songs prepared ahead of the current one (a long playlist is not downloaded in one go)
 
@@ -84,6 +84,7 @@ export class Queue {
                 item.job = this.player.playQuery(id ? { id } : { keyword: item.label }, onFinish);
                 this.onChange();
                 await item.job;
+                item.track ??= this.player.currentTrack;
                 item.state = "ready";
             }
         } catch (e) {

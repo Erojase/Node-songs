@@ -4,6 +4,7 @@ import path from 'path';
 import { appDir } from './paths';
 import { Fetcher, ProgressiveFile, Track } from './fetcher';
 import { log } from './log';
+import { Settings } from './settings';
 
 export enum PlayerState {
     Idle = 0,
@@ -59,6 +60,7 @@ export class Player {
     private readonly onChange: () => void;
     private readonly fetcher: FetcherLike;
     private readonly previewDelayMs: number;
+    private readonly settings: Settings;
     private pv: Pending | undefined = undefined;
     // Preview clip ended before the full file was ready: state stays Playing (the user did not pause, and a
     // paused/idle state would look wrong or make the menu think the song finished), position frozen at the clip end.
@@ -127,23 +129,25 @@ export class Player {
         this.launch(t, paused);
     }
 
-    constructor(opts?: { onChange?: () => void; fetcher?: FetcherLike; previewDelayMs?: number }) {
+    constructor(opts?: { onChange?: () => void; fetcher?: FetcherLike; previewDelayMs?: number; settings?: Settings }) {
         this.onChange = opts?.onChange ?? (() => {});
         this.fetcher = opts?.fetcher ?? new Fetcher();
         this.previewDelayMs = opts?.previewDelayMs ?? 1500;
+        this.settings = opts?.settings ?? new Settings();
         fs.mkdirSync(this.dir, { recursive: true });
-        this.pruneCache(30);
+        this.pruneCache(this.settings.get('cacheAgeDays'));
         process.on('exit', () => killProc(this.proc));
     }
 
     // Drop cached audio not touched for `days` days (temp/ otherwise grows forever).
     private pruneCache(days: number): void {
+        if (days <= 0) return;
         const cutoff = Date.now() - days * 86_400_000;
         for (const dir of [this.dir, path.join(this.dir, 'audio')]) {
             if (!fs.existsSync(dir)) continue;
             for (const f of fs.readdirSync(dir)) {
                 const p = path.join(dir, f);
-                if (/\.(wav|m4a|webm|opus|mp4)$/.test(f) && fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+                if (/\.(mp3|wav|m4a|webm|opus|mp4)$/.test(f) && fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
             }
         }
     }
@@ -181,7 +185,7 @@ export class Player {
             if (req === this.reqId) this.setCurrentTrack(track);
             const cached = this.fetcher.cachedFile(track);
             if (cached) return { track, file: cached };
-            if (process.env.SOUNDBOUND_PROGRESSIVE === '1') {
+            if (process.env.SOUNDBOUND_PROGRESSIVE === '1' || this.settings.get('progressive')) {
                 const progressive = await this.fetcher.progressiveFile?.(track);
                 if (progressive) return { track, progressive };
             }

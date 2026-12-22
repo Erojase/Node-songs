@@ -1,0 +1,6 @@
+{
+  "cacheSizeMb": 100,
+  "cacheAgeDays": 30,
+  "streamTtlHours": 1,
+  "progressive": false
+}
