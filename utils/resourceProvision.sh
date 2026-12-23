@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads yt-dlp, ffmpeg, ffplay and mpv (macOS) into ./resources, verifying sha256.
+# Downloads yt-dlp, ffmpeg and mpv (macOS) into ./resources, verifying sha256.
 # Existing binaries are kept; pass --force to re-download.
 set -euo pipefail
 
@@ -13,9 +13,6 @@ YTDLP_SHA256="20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1"
 
 FFMPEG_URL="https://evermeet.cx/ffmpeg/ffmpeg-9.0.2.zip"
 FFMPEG_SHA256="4acc0be580f9b2788029eb7bd4d645ff87968911b0a62aeeb3940d42d54558d5"
-
-FFPLAY_URL="https://evermeet.cx/ffmpeg/ffplay-9.0.2.zip"
-FFPLAY_SHA256="4077ee5f0361bdfb994ff0205c95aded5301db6f8b02d2068a2fb6505793dc93"
 
 MPV_VERSION="0.42.0"
 if [[ $(uname -m) == arm64 ]]; then
@@ -53,7 +50,7 @@ rm -f yt-dlp_macos.zip
 fetch_zip yt-dlp_macos "$YTDLP_URL" "$YTDLP_SHA256" _internal
 
 fetch_zip ffmpeg "$FFMPEG_URL" "$FFMPEG_SHA256"
-fetch_zip ffplay "$FFPLAY_URL" "$FFPLAY_SHA256"
+rm -f ffplay # replaced by mpv
 
 # the release zip holds mpv.tar.gz, which holds mpv.app; unpack aside so a failed run leaves no half mpv.app
 if [[ ! -e mpv.app ]]; then

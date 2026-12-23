@@ -1,16 +1,16 @@
 # Soundbound
 
-Terminal music player. Type a song name, it searches YouTube, downloads the audio as wav (cached in `temp/`) and plays it with ffplay. Playlists are JSON files in `playlists/`.
+Terminal music player. Type a song name, it searches YouTube, downloads the audio as wav (cached in `temp/`) and plays it with mpv. Playlists are JSON files in `playlists/`.
 
-## Setup (macOS)
+## Setup (macOS 15 or later)
 
 ```sh
-bash utils/resourceProvision.sh   # downloads yt-dlp, ffmpeg, ffplay into resources/ (sha256-verified)
+bash utils/resourceProvision.sh   # downloads yt-dlp, ffmpeg, mpv into resources/ (sha256-verified)
 npm install
 npm start
 ```
 
-The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
+The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv is native; set `MPV_BIN` to use another mpv binary.
 
 ## Queue
 
@@ -41,7 +41,7 @@ To compare first-range, preview, and full-download timings for one query, run `n
 - Text prompts: enter confirms, escape cancels.
 - Play/pause media key works globally. macOS needs the terminal app to be allowed under
   System Settings → Privacy & Security → Accessibility (and Input Monitoring); without it the key is ignored and the rest still works.
-- Volume changes apply from the next song.
+- Volume changes apply immediately.
 - Press l on the main screen or choose Lyrics to view timed lyrics for the current track. Use left/right to seek; the current line follows playback. LRCLIB is queried on demand and candidates are shown when metadata matching is uncertain.
 
 On macOS the current song also appears in Control Center's Now Playing, with play/pause, next, seek and media keys. The helper needs `swiftc` (Xcode command line tools); rerun `utils/resourceProvision.sh` to build it.
@@ -57,7 +57,7 @@ On macOS the current song also appears in Control Center's Now Playing, with pla
 
 ## Layout
 
-`index.ts` wiring · `menu.ts` UI · `input.ts` keyboard · `player.ts` yt-dlp + ffplay · `playlist.ts` playlist storage · `keys.ts` key names
+`index.ts` wiring · `menu.ts` UI · `input.ts` keyboard · `player.ts` yt-dlp + mpv · `playlist.ts` playlist storage · `keys.ts` key names
 
 ## Notes
 

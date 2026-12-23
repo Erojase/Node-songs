@@ -1,6 +1,6 @@
 # Non-YouTube music sources (spike)
 
-Measured 2026-11-06 from one macOS machine, sequential requests (>=1s apart), no YouTube access. Reproduce with `npx tsx scripts/bench-sources.ts` (env: `BENCH_SOURCES`, `BENCH_QUERIES`, `BENCH_GAP_MS`, `BENCH_FFPLAY=0`, `BENCH_OUT`, `JAMENDO_CLIENT_ID`; exits 0 offline). Implementations: `sources/<name>.ts`, shared helpers in `sources/http.ts` (8s `AbortSignal.timeout`, errors are `Error("<source>: ...")`).
+Measured 2026-11-06 from one macOS machine, sequential requests (>=1s apart), no YouTube access. Reproduce with `npx tsx scripts/bench-sources.ts` (env: `BENCH_SOURCES`, `BENCH_QUERIES`, `BENCH_GAP_MS`, `BENCH_MPV=0`, `BENCH_OUT`, `JAMENDO_CLIENT_ID`; exits 0 offline). Implementations: `sources/<name>.ts`, shared helpers in `sources/http.ts` (8s `AbortSignal.timeout`, errors are `Error("<source>: ...")`).
 
 Definitions: **right** = top hit is the requested track (same song; a different performer of a public-domain piece like Bach counts; remix/edit/cover/live = not right). Verdicts were checked by hand against the printed top hits, not only the word-overlap heuristic in the script (which over-counts remixes with unusual suffixes, e.g. "(The GRiZ Switch)"). **playable** = right AND plain Node `fetch` with `Range: bytes=0-1048575` returns 200/206 with real audio (not an HLS playlist). **ffplay** = `resources/ffplay` survives 4s. Latency = time of `search()` only (for IA and SoundCloud this already includes the stream URL; Audius/Deezer/iTunes return the URL in the same response).
 

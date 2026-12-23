@@ -9,9 +9,9 @@ flowchart TD
     Input --> Menu["Menu<br/>menu.ts + ui.ts"]
     Menu <-->|save / list| Playlist["Playlist<br/>playlist.ts · playlists/*.json"]
     Menu -->|add · playNow · next| Queue["Queue<br/>queue.ts<br/>look-ahead 3, one at a time"]
-    Queue -->|playQuery · playPrepared · prepare| Player["Player<br/>player.ts<br/>state machine · preview→full swap"]
+    Queue -->|playQuery · playPrepared · prepare| Player["Player<br/>player.ts<br/>state machine · preview→full crossfade"]
     Player -.->|onChange → refresh| Menu
-    Player -->|spawn| FFplay[["ffplay<br/>resources/"]]
+    Player -->|spawn| Mpv[["mpv · JSON IPC<br/>mpv.ts · resources/mpv.app"]]
     Player -->|resolve · ensureFile · preview · progressiveFile| Fetcher["Fetcher<br/>fetcher.ts<br/>cache · 1MB×3 chunks"]
     Player -->|currentTrack · position| LyricsView["Lyrics screen<br/>menu.ts<br/>line highlight"]
     LyricsView -->|metadata lookup · LRC parse| Lyrics["LRCLIB client<br/>lyrics.ts"]
@@ -55,11 +55,11 @@ sequenceDiagram
     P->>P: play clip (sound at ~2s)
     F->>F: full file via yt-dlp (~8s)
     F-->>P: full file ready
-    P->>P: respawn ffplay on full file at same position (~130ms gap)
+    P->>P: crossfade from clip to full file at the same position
 ```
 
 Why the split between preview and download is needed: see `docs/youtube-spikes.md` (youtubei.js URLs only serve the first ~1MB over plain HTTP) and the "Things that are easy to get wrong" section of `CLAUDE.md`.
 
-Progressive playback is opt-in with `SOUNDBOUND_PROGRESSIVE=1`; full range-capable sources are piped to `ffplay` while the cache file is assembled. Partial and HLS URLs use the existing path. See [`docs/progressive-playback.md`](progressive-playback.md).
+Progressive playback is opt-in with `SOUNDBOUND_PROGRESSIVE=1`; full range-capable sources are piped to `mpv` while the cache file is assembled. Partial and HLS URLs use the existing path. See [`docs/progressive-playback.md`](progressive-playback.md).
 
 For the proposed opt-in progressive playback design, source constraints, recovery behavior, and completion criteria, see [`docs/progressive-playback.md`](progressive-playback.md).
