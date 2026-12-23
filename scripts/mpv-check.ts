@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Mpv, MpvOptions, mpvBin, mpvVolume } from '../mpv';
+import { crossfade } from '../crossfade';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const root = path.resolve(__dirname, '..');
@@ -70,20 +71,37 @@ async function main() {
     const bin = process.env.MPV_BIN;
     process.env.MPV_BIN = '/nonexistent';
     assert.strictEqual(mpvBin(), '/nonexistent');
+    const spawned = Date.now();
     const bad = exit(wav);
     assert.strictEqual(await bad.code, 1, 'spawn error');
     assert.strictEqual(await bad.m.ready, false);
+    assert.ok(Date.now() - spawned < 1000, 'dead process waited for the connect deadline');
 
     // alive but never opens the socket: ready gives up, later reads must still resolve
     if (process.platform !== 'win32') {
         const fake = path.join(tmp, 'fake-mpv');
         fs.writeFileSync(fake, '#!/bin/sh\nexec sleep 10\n', { mode: 0o755 });
         process.env.MPV_BIN = fake;
+        process.env.MPV_CONNECT_MS = '500';
         const hung = new Mpv(wav, { volume: 0 });
         assert.strictEqual(await hung.ready, false);
+        delete process.env.MPV_CONNECT_MS;
         const late = await Promise.race([hung.readPosition(), sleep(500).then(() => 'hung')]);
         hung.kill();
         assert.strictEqual(late, undefined, 'readPosition after ready false');
+
+        // an incoming mpv that starts far behind is dropped, not sped up to catch the old one
+        if (bin === undefined) delete process.env.MPV_BIN; else process.env.MPV_BIN = bin;
+        const slow = path.join(tmp, 'slow-mpv');
+        fs.writeFileSync(slow, `#!/bin/sh\nsleep 3\nexec '${mpvBin()}' "$@"\n`, { mode: 0o755 });
+        const from = new Mpv(wav, { volume: 0 });
+        await from.ready;
+        process.env.MPV_BIN = slow;
+        const late2 = crossfade(from, wav, 0);
+        const result = await Promise.race([late2.done, sleep(4500).then(() => 'stuck')]);
+        late2.cancel();
+        from.kill();
+        assert.strictEqual(result, false, 'late crossfade');
     }
     if (bin === undefined) delete process.env.MPV_BIN; else process.env.MPV_BIN = bin;
 

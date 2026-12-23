@@ -67,7 +67,8 @@ export class Mpv {
             this.proc.stdin.on('error', () => {}); // EPIPE when mpv stops before the source ends
             opts.stdin.pipe(this.proc.stdin);
         }
-        this.ready = this.connect(Date.now() + 2000);
+        // macOS verifies a freshly copied mpv for ~14s on first launch. MPV_CONNECT_MS is for the checks only.
+        this.ready = this.connect(Date.now() + Number(process.env.MPV_CONNECT_MS ?? 20000));
     }
 
     get position(): number {

@@ -45,7 +45,8 @@ export function crossfade(from: Mpv, source: string, volume: number): Crossfade 
     };
 
     const align = async (): Promise<boolean> => {
-        if (!await incoming.ready) return false;
+        // a very late start would take longer to catch up by speed than a plain relaunch
+        if (!await incoming.ready || from.position > start + 1) return false;
         const deadline = Date.now() + 3000;
         if (!await reaches(from, start, deadline)) return false;
         incoming.setPaused(false);

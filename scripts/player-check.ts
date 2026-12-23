@@ -116,6 +116,7 @@ async function main() {
     const realBin = process.env.MPV_BIN;
     for (const [file, mpv] of [[bad, realBin], [wav, path.join(tmp, 'missing')], [wav, hang]]) {
         if (mpv === undefined) delete process.env.MPV_BIN; else process.env.MPV_BIN = mpv;
+        if (mpv === hang) process.env.MPV_CONNECT_MS = '500';
         let failed = 0;
         player.play(file!, () => failed++, { durationSec: 3 });
         for (let i = 0; i < 60 && !failed; i++) await sleep(50);
@@ -124,6 +125,7 @@ async function main() {
         assert.strictEqual(player.state, PlayerState.Idle);
         assert.ok(!alive(file!), 'failed launch left a process');
     }
+    delete process.env.MPV_CONNECT_MS;
     if (realBin === undefined) delete process.env.MPV_BIN; else process.env.MPV_BIN = realBin;
     console.log('player-check OK');
 }
