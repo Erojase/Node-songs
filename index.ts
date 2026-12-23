@@ -5,6 +5,7 @@ import { Player } from "./player";
 import { Playlist } from "./playlist";
 import { Fetcher } from "./fetcher";
 import { Settings } from "./settings";
+import { startNowPlaying } from "./platform/nowplaying";
 
 async function main() {
     const input = new Input();
@@ -13,7 +14,10 @@ async function main() {
     const settings = new Settings();
     const fetcher = new Fetcher({ settings });
     let menu: Menu | undefined;
-    const player = new Player({ onChange: () => menu?.refresh(), fetcher, settings });
+    let nowPlaying: { update(): void } | undefined;
+    const player = new Player({ onChange: () => { menu?.refresh(); nowPlaying?.update(); }, fetcher, settings });
+    // OS media controls, through the platform's external helper (optional).
+    nowPlaying = startNowPlaying(player, () => menu?.next());
 
     // Global (other-app-focused) controls. Optional: failures are written to hotkeys.log, never to the raw-mode terminal.
     startHotkeys(player);

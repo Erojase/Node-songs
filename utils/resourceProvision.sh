@@ -45,6 +45,18 @@ fetch_zip yt-dlp_macos "$YTDLP_URL" "$YTDLP_SHA256" _internal
 fetch_zip ffmpeg "$FFMPEG_URL" "$FFMPEG_SHA256"
 fetch_zip ffplay "$FFPLAY_URL" "$FFPLAY_SHA256"
 
+# OS helpers: built from platform/<os>/ into resources/
+if [[ $(uname) == Darwin ]] && command -v swiftc >/dev/null; then
+    src=../platform/darwin/nowplaying.swift
+    if [[ $src -nt soundbound-nowplaying ]]; then
+        for arch in arm64 x86_64; do swiftc -O -target "$arch-apple-macos11" "$src" -o "np-$arch"; done
+        lipo -create np-arm64 np-x86_64 -output soundbound-nowplaying
+        rm np-arm64 np-x86_64
+    fi
+else
+    echo "swiftc not found: skipping the Now Playing helper"
+fi
+
 # first run of a new binary is slow (macOS verification, ~14s); pay it here instead of on the first search
 ./yt-dlp_macos --version >/dev/null
 

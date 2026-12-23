@@ -62,6 +62,11 @@ export class Menu {
         return cur?.track?.title ?? this.player.currentTrack?.title ?? cur?.label ?? "";
     }
 
+    /** Skip to the next queued song (`n` key and the OS media controls). */
+    public next() {
+        if (!this.queue.next()) this.setToast("Nothing queued after this song");
+    }
+
     /** Repaint the current screen (player state changed, background error, ...). */
     public refresh() {
         if (this.lyricsActive) this.refreshLyricsForTrack();
@@ -217,7 +222,7 @@ export class Menu {
             if (k.name === KEYS.SPACE) this.player.play_pause();
             else if (k.ch === "+" || k.ch === "=") this.volume(VOL_STEP);
             else if (k.ch === "-" || k.ch === "_") this.volume(-VOL_STEP);
-            else if (k.ch === "n" && !this.queue.next()) this.setToast("Nothing queued after this song");
+            else if (k.ch === "n") this.next();
             else if (k.ch === "q") this.quit();
             else return k;
             this.paint();

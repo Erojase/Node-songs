@@ -43,6 +43,8 @@ To compare first-range, preview, and full-download timings for one query, run `n
 - Volume changes apply from the next song.
 - Press l on the main screen or choose Lyrics to view timed lyrics for the current track. Use left/right to seek; the current line follows playback. LRCLIB is queried on demand and candidates are shown when metadata matching is uncertain.
 
+On macOS the current song also appears in Control Center's Now Playing, with play/pause, next, seek and media keys. The helper needs `swiftc` (Xcode command line tools); rerun `utils/resourceProvision.sh` to build it.
+
 ## Scripts
 
 | Command | What it does |
