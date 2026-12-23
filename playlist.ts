@@ -75,12 +75,12 @@ export class Playlist {
             .sort();
     }
 
-    public async AddSong(playlistName: string, song: string): Promise<boolean> {
+    public async AddSong(playlistName: string, song: string, link?: string): Promise<boolean> {
         this.file(playlistName); // validate before any side effect
         this.CreatePlaylist(playlistName);
         const list = this.load(playlistName);
         if (list.songs.some((s) => s.name.toLowerCase() === song.toLowerCase())) return false;
-        const url = await this.player.searchUrl(song);
+        const url = link ?? await this.player.searchUrl(song);
         list.songs.push({ name: song, link: url });
         this.save(playlistName, list);
         return true;

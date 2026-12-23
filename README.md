@@ -14,6 +14,7 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
 
 ## Queue
 
+- **Play Song**, **Add to Queue** and **Add Song** list up to 10 YouTube results. Nothing downloads until you choose one.
 - **Add to Queue** keeps prompting, so you can line up several songs. Press enter on an empty line to finish.
 - Queued songs are downloaded one at a time while the current one plays (the next 3 are prepared ahead), so the next song starts instantly.
 - **Queue** shows what is next and its download state; enter removes the selected song.

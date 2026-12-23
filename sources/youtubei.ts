@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { probeUrl, withTimeout } from './http';
-import type { Source, SourceHit } from './types';
+import type { SearchResult, Source, SourceHit } from './types';
 
 /**
  * YouTube via youtubei.js (InnerTube): ~0.9s from query to a usable URL, against ~3.5s for yt-dlp (docs/youtube-spikes.md).
@@ -35,12 +35,25 @@ export class YoutubeiSource implements Source {
         return p;
     }
 
-    async search(query: string): Promise<SourceHit | undefined> {
+    /** Up to `limit` videos for a query. One search request, no stream extraction. */
+    async searchMany(query: string, limit = 10): Promise<SearchResult[]> {
         const yt = await withTimeout(this.init(), 8000, this.name);
         const res = await withTimeout<Yt>(yt.search(query, { type: 'video' }), 8000, this.name);
-        const v = res.results?.find((r: Yt) => r.type === 'Video');
-        if (!v) return undefined;
-        const id: string = v.video_id ?? v.id;
+        return (res.results ?? []).filter((r: Yt) => r.type === 'Video').slice(0, limit).map((v: Yt): SearchResult => ({
+            id: v.video_id ?? v.id,
+            title: v.title?.text ?? v.video_id ?? v.id,
+            artist: v.author?.name,
+            durationSec: v.duration?.seconds
+        }));
+    }
+
+    /** `query` is a search or a watch URL. */
+    async search(query: string): Promise<SourceHit | undefined> {
+        const yt = await withTimeout(this.init(), 8000, this.name);
+        const picked = /^https?:\/\/(?:www\.)?youtube\.com\/watch\?v=([\w-]+)/.exec(query)?.[1];
+        const v: Partial<SearchResult> | undefined = picked ? { id: picked } : (await this.searchMany(query, 1))[0];
+        if (!v?.id) return undefined;
+        const id = v.id;
         let last = 'no audio format';
         for (const client of this.clients) {
             try {
@@ -53,9 +66,9 @@ export class YoutubeiSource implements Source {
                 if (!streamUrl || !(await probeUrl(streamUrl))) { last = `${client} url not playable`; continue; }
                 return {
                     source: 'youtube', id,
-                    title: v.title?.text ?? info.basic_info.title ?? id,
-                    artist: v.author?.name ?? info.basic_info.author,
-                    durationSec: info.basic_info.duration ?? v.duration?.seconds,
+                    title: v.title ?? info.basic_info.title ?? id,
+                    artist: v.artist ?? info.basic_info.author,
+                    durationSec: info.basic_info.duration ?? v.durationSec,
                     streamUrl,
                     partial: true, // measured for ANDROID_VR, IOS and YTMUSIC: ranges past ~1MB / offset 0 answer 403
                     webUrl: `https://www.youtube.com/watch?v=${id}`

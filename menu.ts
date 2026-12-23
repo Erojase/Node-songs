@@ -7,6 +7,7 @@ import { LyricsCandidate, LyricsClient, LyricLine, activeLyricIndex, parseLrc, t
 import type { Track } from "./fetcher";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
 import { Settings } from "./settings";
+import { searchYoutube } from "./sources";
 
 type Help = [string, string][];
 interface Screen { crumb: string; body: () => string[]; help: () => Help }
@@ -40,8 +41,8 @@ export class Menu {
     private candidateCursor = 0;
 
     private readonly options: [string, string, () => Promise<void>][] = [
+        ["Play Song", "search YouTube, pick a result, play it", () => this.playSong()],
         ["Lyrics", "show synced lyrics for the current song", () => this.showLyrics()],
-        ["Play Song", "search YouTube and play now", () => this.playSong()],
         ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
         ["List Playlists", "browse and play saved songs", () => this.listPlaylists()],
@@ -88,10 +89,10 @@ export class Menu {
                 if (ch === "l") { await this.showLyrics(); continue; }
                 switch (name) {
                     case KEYS.UP:
-                        cursor = Math.max(0, cursor - 1);
+                        cursor = (cursor - 1 + this.options.length) % this.options.length;
                         break;
                     case KEYS.DOWN:
-                        cursor = Math.min(this.options.length - 1, cursor + 1);
+                        cursor = (cursor + 1) % this.options.length;
                         break;
                     case KEYS.LEFT:
                     case KEYS.RIGHT:
@@ -433,17 +434,52 @@ export class Menu {
     }
 
     private async playSong() {
-        const song = await this.prompt("Which song?");
-        if (!song) return;
-        this.queue.playNow(song);
+        const query = await this.prompt("Which song?");
+        if (!query) return;
+        const song = await this.pickSong(query);
+        if (song) this.queue.playNow(song.title, song.link);
+    }
+
+    /** Show a spinner while `work` runs. Keys stay queued in Input and are read afterwards. */
+    private async busy<T>(crumb: string, text: string, work: () => Promise<T>): Promise<T> {
+        this.show({
+            crumb,
+            body: () => [`  ${this.theme.accent(spinner(Date.now() / 100))} ${text}`],
+            help: () => [["ctrl+c", "quit"]],
+        });
+        const timer = setInterval(this.paint, 100);
+        try {
+            return await work();
+        } finally {
+            clearInterval(timer);
+        }
+    }
+
+    /** Search and let the user choose. Nothing is downloaded here. */
+    private async pickSong(query: string): Promise<{ title: string; link: string } | undefined> {
+        const results = await this.busy("searching", `Searching ${this.theme.bold(truncate(`"${query}"`, 60))}...`, () => searchYoutube(query));
+        if (!results.length) {
+            this.setToast(`No results for "${query}"`, "error");
+            return undefined;
+        }
+        // duration goes first so a long title can't truncate it away
+        const rows = results.map((r) => {
+            const d = r.durationSec;
+            const time = d === undefined ? "" : `${Math.floor(d / 60)}:${String(Math.floor(d % 60)).padStart(2, "0")}`;
+            return `${time.padStart(7)}  ${r.title}${r.artist ? ` · ${r.artist}` : ""}`;
+        });
+        const i = await this.select(`results for "${truncate(query, 40)}"`, rows);
+        return i === undefined ? undefined : { title: results[i].title, link: `https://www.youtube.com/watch?v=${results[i].id}` };
     }
 
     private async addToQueue() {
         for (;;) { // keep prompting so several songs can be lined up in one go
-            const song = await this.prompt("Add which song? (empty to finish)");
-            if (!song) return;
-            this.queue.add(song);
-            this.setToast(`Queued "${song}"`);
+            const query = await this.prompt("Add which song? (empty to finish)");
+            if (!query) return;
+            const song = await this.pickSong(query);
+            if (!song) continue;
+            this.queue.add(song.title, song.link);
+            this.setToast(`Queued "${song.title}"`);
         }
     }
 
@@ -484,21 +520,12 @@ export class Menu {
     private async addSong() {
         const name = await this.pickPlaylist("Select playlist");
         if (!name) return;
-        const song = await this.prompt(`Song to add to ${name}?`);
+        const query = await this.prompt(`Song to add to ${name}?`);
+        if (!query) return;
+        const song = await this.pickSong(query);
         if (!song) return;
-        // busy screen with a spinner; keys stay queued in Input and are read afterwards
-        this.show({
-            crumb: "adding",
-            body: () => [`  ${this.theme.accent(spinner(Date.now() / 100))} Adding ${this.theme.bold(truncate(`"${song}"`, 60))}...`],
-            help: () => [["ctrl+c", "quit"]],
-        });
-        const busy = setInterval(this.paint, 100);
-        try {
-            const added = await this.playlist.AddSong(name, song);
-            this.setToast(added ? `"${song}" added to ${name}` : `"${song}" is already in ${name}`);
-        } finally {
-            clearInterval(busy);
-        }
+        const added = await this.playlist.AddSong(name, song.title, song.link);
+        this.setToast(added ? `"${song.title}" added to ${name}` : `"${song.title}" is already in ${name}`);
     }
 
     private async showSettings(): Promise<void> {

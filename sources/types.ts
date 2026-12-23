@@ -14,6 +14,14 @@ export interface SourceHit {
     webUrl?: string;
 }
 
+/** A result to choose from: metadata only, no stream has been extracted. */
+export interface SearchResult {
+    id: string;                           // YouTube video id
+    title: string;
+    artist?: string;
+    durationSec?: number;
+}
+
 export interface Source {
     readonly name: string;
     /** Best match for a free-text query. `undefined` = no match; throw = the source failed (timeout, blocked, ...). */

@@ -1,9 +1,21 @@
-import type { Source, SourceHit } from './types';
+import type { SearchResult, Source, SourceHit } from './types';
 import { runYtDlp } from './ytdlp';
 
 /** YouTube via the pinned yt-dlp. Slowest YouTube path (~3.5s) but the most robust: last resort among full-track sources. */
 export class YtDlpYoutubeSource implements Source {
     readonly name = 'yt-dlp';
+
+    /** Up to `limit` videos for a query, without extracting any of them. */
+    async searchMany(query: string, limit = 10): Promise<SearchResult[]> {
+        const out = await runYtDlp([
+            `ytsearch${limit}:${query}`, '--flat-playlist', '--no-warnings', '--no-cache-dir',
+            '-O', '%(id)s\t%(title)s\t%(channel,uploader)s\t%(duration)s'
+        ]);
+        return out.split('\n').filter(l => l.includes('\t')).map(l => {
+            const [id, title, artist, dur] = l.trim().split('\t');
+            return { id, title, artist: artist && artist !== 'NA' ? artist : undefined, durationSec: Number(dur) || undefined };
+        });
+    }
 
     /** `query` is a search or a watch URL. */
     async search(query: string): Promise<SourceHit | undefined> {

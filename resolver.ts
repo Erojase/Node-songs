@@ -1,3 +1,4 @@
+import { log } from './log';
 import { overlap, probeUrl, withTimeout } from './sources/http';
 import type { Source, SourceHit } from './sources/types';
 
@@ -46,6 +47,7 @@ export class Resolver {
         const errors: string[] = [];
         const hit = await this.race(this.open(this.opts.full), query, errors);
         if (hit) return hit;
+        if (this.opts.lastResort?.length) log('resolver:lastresort', { q: query });
         for (const c of this.open(this.opts.lastResort ?? [])) {
             try {
                 const h = await this.attempt(c, query);
@@ -61,6 +63,7 @@ export class Resolver {
         const errors: string[] = [];
         const hit = await this.race(this.open(this.opts.full), query, errors, h => !h.partial);
         if (hit) return hit;
+        if (this.opts.lastResort?.length) log('resolver:lastresort', { q: query });
         for (const c of this.open(this.opts.lastResort ?? [])) {
             try {
                 const h = await this.attempt(c, query);
@@ -129,14 +132,22 @@ export class Resolver {
     /** One source, one query: a playable hit, `undefined` (no usable match) or a thrown error (source failed). */
     private async attempt(c: Candidate, query: string): Promise<SourceHit | undefined> {
         const name = c.source.name;
+        const t0 = Date.now();
         try {
-            let hit = await withTimeout(c.source.search(query), this.timeoutMs, name);
-            if (hit && c.minMatch !== undefined && overlap(query, `${hit.artist ?? ''} ${hit.title}`) < c.minMatch) hit = undefined;
-            if (hit) hit = await this.usable(hit, name);
+            let raw = await withTimeout(c.source.search(query), this.timeoutMs, name);
+            // a watch URL names one video: a text-search source would answer with some other song
+            if (/^https?:\/\/(www\.)?youtube\.com\/watch/.test(query) && raw?.source !== 'youtube') raw = undefined;
+            const matchFail = raw !== undefined && c.minMatch !== undefined && overlap(query, `${raw.artist ?? ''} ${raw.title}`) < c.minMatch;
+            if (matchFail) raw = undefined;
+            const hit = raw ? await this.usable(raw, name) : undefined;
             this.record(name, true);
+            const ms = Date.now() - t0;
+            if (hit) log('source:hit', { q: query, source: name, title: hit.title, partial: hit.partial ?? false, ms });
+            else log('source:miss', { q: query, source: name, reason: matchFail ? 'minmatch' : 'no_result', ms });
             return hit;
         } catch (e) {
             this.record(name, false);
+            log('source:fail', { q: query, source: name, err: (e as Error).message.slice(0, 120), ms: Date.now() - t0 });
             throw e;
         }
     }
