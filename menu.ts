@@ -45,10 +45,7 @@ export class Menu {
         ["Lyrics", "show synced lyrics for the current song", () => this.showLyrics()],
         ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
-        ["List Playlists", "browse and play saved songs", () => this.listPlaylists()],
-        ["Create Playlist", "start a new, empty playlist", () => this.createPlaylist()],
-        ["Play Playlist", "play every song in order", () => this.playPlaylist()],
-        ["Add Song", "save a song into a playlist", () => this.addSong()],
+        ["Playlists", "list, create, play, add songs", () => this.showPlaylistMenu()],
         ["Settings", "cache cap, TTL, and playback options", () => this.showSettings()],
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
@@ -98,6 +95,9 @@ export class Menu {
                         break;
                     case KEYS.DOWN:
                         cursor = (cursor + 1) % this.options.length;
+                        break;
+                    case KEYS.ESCAPE:
+                        cursor = this.options.length - 1; // Exit is the last option
                         break;
                     case KEYS.LEFT:
                     case KEYS.RIGHT:
@@ -375,10 +375,10 @@ export class Menu {
     }
 
     /** Scrollable vertical list. Returns the chosen index, or undefined on escape. `onEnter` keeps the list open instead. */
-    private async select(title: string, source: string[] | (() => string[]), onEnter?: (i: number) => void, enterLabel = "play"): Promise<number | undefined> {
+    private async select(title: string, source: string[] | (() => string[]), onEnter?: (i: number) => void, enterLabel = "play", start = 0): Promise<number | undefined> {
         const list = () => (typeof source === "function" ? source() : source);
         const t = this.theme;
-        let cursor = 0;
+        let cursor = start;
         let top = 0;
         for (;;) {
             this.show({
@@ -492,6 +492,22 @@ export class Menu {
         const items = () => this.queue.upcoming.map((it, i) =>
             `${String(i + 1).padStart(2)}. ${it.label}  ${it.state === "failed" ? `✗ ${it.error ?? "failed"}` : STATE_GLYPH[it.state]}`);
         await this.select("Queue", items, (i) => this.queue.remove(i), "remove");
+    }
+
+    private async showPlaylistMenu() {
+        const items: [string, () => Promise<void>][] = [
+            ["List Playlists", () => this.listPlaylists()],
+            ["Create Playlist", () => this.createPlaylist()],
+            ["Play Playlist", () => this.playPlaylist()],
+            ["Add Song", () => this.addSong()],
+        ];
+        let i: number | undefined = 0;
+        for (;;) {
+            i = await this.select("Playlist options", items.map(([label]) => label), undefined, "play", i);
+            if (i === undefined) return;
+            this.setToast();
+            await items[i][1]();
+        }
     }
 
     private async listPlaylists() {

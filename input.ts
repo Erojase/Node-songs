@@ -17,7 +17,8 @@ export class Input {
     public init() {
         const stdin = process.stdin;
         if (!stdin.isTTY) throw new Error("An interactive terminal is required");
-        readline.emitKeypressEvents(stdin);
+        // a lone Esc is held until this timeout, in case it starts an arrow sequence (default 500ms)
+        readline.emitKeypressEvents(stdin, { escapeCodeTimeout: 50 } as unknown as readline.Interface);
         stdin.setRawMode(true);
         stdin.resume();
         stdin.on("keypress", (ch: string | undefined, key: readline.Key | undefined) => {
