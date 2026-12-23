@@ -352,7 +352,7 @@ export class Menu {
 
     private volume(delta: number) {
         this.player.volume = Math.min(100, Math.max(0, this.player.volume + delta));
-        this.setToast(`Volume ${this.player.volume}% (applies from the next song)`);
+        this.setToast(`Volume ${this.player.volume}%`);
     }
 
     private seek(delta: number) {

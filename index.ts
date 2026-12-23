@@ -1,6 +1,8 @@
+import fs from "fs";
 import { Input } from "./input";
 import { startHotkeys } from "./hotkeys";
 import { Menu } from "./menu";
+import { mpvBin } from "./mpv";
 import { Player } from "./player";
 import { Playlist } from "./playlist";
 import { Fetcher } from "./fetcher";
@@ -8,6 +10,10 @@ import { Settings } from "./settings";
 import { startNowPlaying } from "./platform/nowplaying";
 
 async function main() {
+    if (!fs.existsSync(mpvBin())) {
+        console.error("mpv not found. Run: bash utils/resourceProvision.sh");
+        process.exit(1);
+    }
     const input = new Input();
     input.init();
 

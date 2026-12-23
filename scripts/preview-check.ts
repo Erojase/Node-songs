@@ -19,6 +19,11 @@ async function until(cond: () => boolean, what: string, ms = 8000) {
     for (let i = 0; i < ms / 50 && !cond(); i++) await sleep(50);
     assert.ok(cond(), what);
 }
+// a paused player keeps its process, so each case removes its own
+async function kill(file: string) {
+    try { execFileSync('pkill', ['-9', '-f', file]); } catch { /* none left */ }
+    await until(() => !alive(file), `${file} should be gone`);
+}
 const unhandled: unknown[] = [];
 process.on('unhandledRejection', e => unhandled.push(e));
 
@@ -53,6 +58,7 @@ async function main() {
         assert.strictEqual(f.previewCalls, 0);
         assert.ok(alive(full5) && !alive(clip3));
         p.pause();
+        await kill(full5);
     }
     // (b) slow full: preview, then seamless swap, one onFinish at end of the FULL file
     {
@@ -63,10 +69,9 @@ async function main() {
         await sleep(600);
         const before = p.position;
         const t0 = Date.now(); f.release(full5);
-        await until(() => alive(full5), 'full should be playing');
-        console.log(`handover ~${Date.now() - t0}ms (release -> new ffplay visible)`);
+        await until(() => alive(full5) && !alive(clip3), 'full should replace the preview');
+        console.log(`handover ~${Date.now() - t0}ms (release -> new mpv visible)`);
         assert.ok(p.position >= before - 0.3, `position jumped back ${before} -> ${p.position}`);
-        assert.ok(!alive(clip3), 'preview should be gone');
         assert.strictEqual(p.duration, 10);
         assert.strictEqual(fin, 0);
         await idle(p); await sleep(200);
@@ -81,12 +86,13 @@ async function main() {
         const frozen = p.position;
         f.release(full5); await sleep(400);
         assert.strictEqual(p.state, PlayerState.Paused);
-        assert.ok(!alive(full5) && !alive(clip3), 'nothing should play while paused');
+        assert.ok(alive(full5) && !alive(clip3), 'the paused full file replaces the preview');
         assert.ok(Math.abs(p.position - frozen) < 0.01);
         p.resume();
         await until(() => alive(full5), 'resume plays full');
-        assert.ok(p.position >= frozen);
+        await until(() => p.position > frozen + 0.2, 'position advances after resume');
         p.pause();
+        await kill(full5);
     }
     // (d) preview ends before full is ready
     {
