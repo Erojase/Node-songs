@@ -15,6 +15,8 @@ const sine = (name: string, sec: number) => {
     return f;
 };
 const alive = (file: string) => { try { execFileSync('pgrep', ['-f', file]); return true; } catch { return false; } };
+const pid = (file: string) => String(execFileSync('pgrep', ['-f', file])).trim();
+const count = () => { try { return String(execFileSync('pgrep', ['-f', tmp])).trim().split('\n').length; } catch { return 0; } };
 async function until(cond: () => boolean, what: string, ms = 8000) {
     for (let i = 0; i < ms / 50 && !cond(); i++) await sleep(50);
     assert.ok(cond(), what);
@@ -46,7 +48,7 @@ function fake(pv: string | undefined | 'none') {
 const mk = (f: FetcherLike) => { const p = new Player({ fetcher: f, previewDelayMs: 150 }); p.volume = 0; return p; };
 
 async function main() {
-    const clip3 = sine('clip3.wav', 3), full10 = sine('full10.wav', 10), full5 = sine('full5.wav', 5), full2 = sine('full2.wav', 2);
+    const clip3 = sine('clip3.wav', 3), clip8 = sine('clip8.wav', 8), full10 = sine('full10.wav', 10), full5 = sine('full5.wav', 5), full2 = sine('full2.wav', 2);
     const idle = (p: Player) => until(() => p.state === PlayerState.Idle, 'should go idle', 15000);
 
     // (a) full before delay: preview never called
@@ -111,6 +113,7 @@ async function main() {
         await until(() => alive(full10), 'full should start');
         assert.ok(p.position >= 0 && p.position < 0.8, `full should restart from 0, got ${p.position}`);
         p.pause();
+        await kill(full10);
     }
     // (e) full rejects during preview: onFinish once after preview ends
     {
@@ -163,6 +166,80 @@ async function main() {
         const pr = p.playQuery({ keyword: 'h' }, () => {});
         await sleep(300); f.release(new Error('x'));
         await assert.rejects(pr);
+    }
+    await until(() => count() === 0, 'earlier cases left no process');
+    // a preview that is sounding, for the crossfade cases
+    const sounding = async (name: string, at: number, onFinish: () => void, clip = clip3) => {
+        const f = fake(clip);
+        const p = mk(f);
+        await p.playQuery({ keyword: name }, onFinish);
+        await until(() => p.position >= at, 'preview should sound');
+        return { f, p };
+    };
+    // (i) crossfade overlaps, then leaves one process; one onFinish
+    // clip8 outlasts the swap (~2.5s), so the same incoming process must survive (a relaunch means it failed)
+    {
+        let fin = 0;
+        const { f, p } = await sounding('i', 0.2, () => fin++, clip8);
+        f.release(full5);
+        await until(() => alive(clip8) && alive(full5), 'overlap');
+        const incoming = pid(full5);
+        await until(() => !alive(clip8), 'old gone');
+        assert.strictEqual(count(), 1);
+        assert.strictEqual(pid(full5), incoming);
+        await idle(p); await sleep(200);
+        assert.strictEqual(fin, 1);
+    }
+    // (j) interrupted mid-crossfade: one process survives, no onFinish
+    for (const how of ['pause', 'seek', 'play'] as const) {
+        let fin = 0;
+        const { f, p } = await sounding('j', 0.2, () => fin++);
+        f.release(full5);
+        await sleep(300);
+        assert.ok(alive(clip3) && alive(full5), `overlap before ${how}`);
+        const before = p.position;
+        if (how === 'pause') p.pause();
+        else if (how === 'seek') p.seek(2);
+        else p.play(full2, () => {});
+        const survivor = how === 'play' ? full2 : full5;
+        await until(() => count() === 1 && alive(survivor), `${how} leaves one process`, 500);
+        assert.strictEqual(fin, 0);
+        assert.strictEqual(p.state, how === 'pause' ? PlayerState.Paused : PlayerState.Playing);
+        if (how === 'pause') assert.ok(Math.abs(p.position - before) < 0.1, `paused at ${p.position}, was ${before}`);
+        if (how === 'seek') assert.ok(p.position >= 2, `seek landed at ${p.position}`);
+        await sleep(1500); // the cancelled crossfade must stay cancelled
+        assert.ok(count() === 1 && alive(survivor), `${how} still has one process`);
+        p.pause();
+        await kill(survivor);
+    }
+    // (k) the clip ends mid-swap
+    {
+        let fin = 0;
+        const { f, p } = await sounding('k', 2.5, () => fin++);
+        f.release(full10);
+        await until(() => !alive(clip3), 'clip ends');
+        await until(() => count() === 1 && alive(full10), 'full takes over');
+        await until(() => p.position > 3.2, 'full plays on');
+        assert.strictEqual(fin, 0);
+        assert.strictEqual(p.state, PlayerState.Playing);
+        p.pause();
+        await kill(full10);
+    }
+    // (l) a volume change does not cancel the crossfade
+    {
+        let fin = 0;
+        const { f, p } = await sounding('l', 0.2, () => fin++, clip8);
+        f.release(full5);
+        await until(() => alive(clip8) && alive(full5), 'overlap');
+        const incoming = pid(full5);
+        p.volume = 0;
+        await sleep(300);
+        assert.ok(alive(clip8) && alive(full5), 'volume change keeps the overlap');
+        await until(() => !alive(clip8), 'old gone');
+        assert.strictEqual(count(), 1);
+        assert.strictEqual(pid(full5), incoming);
+        await idle(p); await sleep(200);
+        assert.strictEqual(fin, 1);
     }
     await sleep(100);
     assert.deepStrictEqual(unhandled, [], 'unhandled rejection');

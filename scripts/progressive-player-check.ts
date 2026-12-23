@@ -22,8 +22,8 @@ function alive(file: string): boolean {
     catch { return false; }
 }
 
-async function until(check: () => boolean, message: string): Promise<void> {
-    for (let i = 0; i < 160 && !check(); i++) await sleep(50);
+async function until(check: () => boolean, message: string, tries = 160): Promise<void> {
+    for (let i = 0; i < tries && !check(); i++) await sleep(50);
     assert.ok(check(), message);
 }
 
@@ -33,17 +33,20 @@ async function kill(file: string) {
     await until(() => !alive(file), `${file} should be gone`);
 }
 
-function fake(): FetcherLike & { release(file: string): void; breakPipe(): void; get ensureCalls(): number } {
+function fake(): FetcherLike & { release(file: string): void; breakPipe(): void; feed(file: string): void; complete(file: string): void; get ensureCalls(): number } {
     let release!: (file: string) => void;
     let failComplete!: (e: Error) => void;
+    let complete!: (file: string) => void;
     let ensureCalls = 0;
     const track: Track = { id: 'pipe', title: 'Pipe song', durationSec: 12, streamUrl: 'https://fixture/audio' };
     const input = new PassThrough();
     input.on('error', () => {});
-    const progressive: ProgressiveFile = { input, complete: new Promise<string>((_, reject) => { failComplete = reject; }), cancel() {} };
+    const progressive: ProgressiveFile = { input, complete: new Promise<string>((resolve, reject) => { complete = resolve; failComplete = reject; }), cancel() {} };
     return {
         release: file => release(file),
         breakPipe: () => { const e = new Error('network'); input.destroy(e); failComplete(e); },
+        feed: file => { input.end(fs.readFileSync(file)); },
+        complete: file => complete(file),
         get ensureCalls() { return ensureCalls; },
         resolve: async () => track,
         cachedFile: () => undefined,
@@ -114,6 +117,24 @@ async function main() {
             assert.strictEqual(finished, 0);
             p.pause();
             await kill(audio);
+        }
+
+        // The download completes while the pipe sounds: crossfade to the local file.
+        {
+            const f = fake();
+            const p = new Player({ fetcher: f, previewDelayMs: 100 });
+            let finished = 0;
+            p.volume = 0;
+            await p.playQuery({ keyword: 'complete case' }, () => finished++);
+            f.feed(audio);
+            await until(() => p.position > 0.2, 'pipe sounds');
+            f.complete(audio);
+            const pipe = `sb-${process.pid}-.* -$`;
+            await until(() => alive(pipe) && alive(audio), 'pipe and local file overlap');
+            await until(() => !alive(pipe), 'pipe is replaced');
+            assert.ok(alive(audio) && p.position > 1, `local file plays on, at ${p.position}`);
+            await until(() => p.state === PlayerState.Idle, 'local file ends', 300);
+            assert.strictEqual(finished, 1);
         }
     } finally {
         if (previous === undefined) delete process.env.SOUNDBOUND_PROGRESSIVE;

@@ -2,6 +2,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { finished } from 'stream';
+import { Crossfade, crossfade } from './crossfade';
 import { appDir } from './paths';
 import { Fetcher, ProgressiveFile, Track } from './fetcher';
 import { log } from './log';
@@ -61,6 +62,8 @@ export class Player {
     private basePos = 0;
     private durationSec: number | undefined = undefined;
     private mpv: Mpv | undefined = undefined;
+    // Swap from this.mpv to currentSongPath in progress; any interruption is just a relaunch of currentSongPath.
+    private fading: Crossfade | undefined;
     private playerState = PlayerState.Idle;
     private currentSongPath = '';
     private activeTrack: Track | undefined;
@@ -79,6 +82,7 @@ export class Player {
     public set volume(volume: number) {
         this.volumePercent = volume;
         this.mpv?.setVolume(volume);
+        this.fading?.setVolume(volume);
     }
 
     /** Metadata for the currently selected track, when playback came from a resolved/queued item. */
@@ -119,6 +123,7 @@ export class Player {
             this.onChange();
             return;
         }
+        if (this.fading) { this.launch(t, false); return; }
         const paused = this.playerState === PlayerState.Paused;
         // mpv ends the file on a seek to its end, even while paused
         if (paused && this.durationSec !== undefined) t = Math.min(t, Math.max(0, this.durationSec - 0.2));
@@ -231,7 +236,7 @@ export class Player {
             const at = this.position;
             this.streaming = undefined;
             this.waiting = false;
-            if (this.playerState === PlayerState.Playing) this.launch(at, false);
+            if (this.playerState === PlayerState.Playing) this.swap(at);
         }).catch(() => {
             this.recoverProgressive(active);
         });
@@ -296,11 +301,27 @@ export class Player {
         this.waiting = false;
         this.currentSongPath = o.v.file;
         this.durationSec = o.v.track.durationSec ?? probeDuration(o.v.file);
-        this.launch(t, this.playerState === PlayerState.Paused);
+        this.swap(t);
+    }
+
+    // Move to currentSongPath: crossfade when something is sounding, else launch it at `at`.
+    private swap(at: number): void {
+        if (this.playerState !== PlayerState.Playing || !this.mpv || at <= 0) {
+            this.launch(at, this.playerState === PlayerState.Paused);
+            return;
+        }
+        const fade = this.fading = crossfade(this.mpv, this.currentSongPath, this.volume);
+        void fade.done.then(ok => {
+            if (this.fading !== fade) return;
+            if (!ok) { this.launch(this.position, false); return; }
+            this.fading = undefined;
+            this.attach(fade.incoming);
+        });
     }
 
     // mpv exited on its own, failed to start or lost its input.
     private ended(exitCode: number | null = 0): void {
+        if (this.fading) { this.launch(this.position, false); return; } // the preview ran out mid-swap
         this.basePos = this.position;
         this.stopProc();
         log('mpv:exit', { code: exitCode, pos: Math.round(this.position * 10) / 10, state: this.streaming ? 'streaming' : this.pv ? 'preview' : 'full', waiting: this.waiting });
@@ -387,6 +408,7 @@ export class Player {
             this.recoverProgressive(active);
             return;
         }
+        if (this.fading) { this.launch(this.basePos, true); return; }
         this.mpv?.setPaused(true);
         this.setState(PlayerState.Paused);
     }
@@ -400,10 +422,12 @@ export class Player {
         } else this.launch(this.basePos, false);
     }
 
-    // Kill silently: detaching this.mpv first makes its handlers ignore it.
+    // Kill silently: detaching this.mpv and this.fading first makes their handlers ignore it.
     private stopProc(): void {
-        const m = this.mpv;
+        const m = this.mpv, fade = this.fading;
         this.mpv = undefined;
+        this.fading = undefined;
+        fade?.cancel();
         m?.kill();
     }
 
