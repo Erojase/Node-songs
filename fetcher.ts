@@ -136,6 +136,16 @@ export class Fetcher {
         return name && path.join(this.dir, name);
     }
 
+    /** Every fully downloaded song, sorted by title. Reads only local disk, so it works offline. */
+    cachedTracks(): Track[] {
+        const known = new Map(Object.values(this.cache).map(e => [e.track.id, e.track]));
+        return fs.readdirSync(this.dir, { withFileTypes: true })
+            .filter(f => f.isFile() && !f.name.startsWith('.') && !f.name.startsWith('preview-') && !/\.(part|json)$/.test(f.name))
+            .map(f => path.parse(f.name).name)
+            .map(id => known.get(id) ?? { id, title: id }) // search cache lost or bumped: the id still plays
+            .sort((a, b) => a.title.localeCompare(b.title));
+    }
+
     ensureFile(track: Track): Promise<string> {
         const done = this.cachedFile(track);
         if (done) return Promise.resolve(done);
@@ -144,7 +154,13 @@ export class Fetcher {
         let p = this.downloading.get(track.id);
         if (!p) {
             p = this.download(track)
-                .then(f => { this.evictBySize(); return f; })
+                .then(f => {
+                    // the preview clip is dead weight once the full file exists (an open player keeps its handle)
+                    const preview = this.cachedFile({ ...track, id: `preview-${track.id}` });
+                    if (preview) fs.rmSync(preview, { force: true });
+                    this.evictBySize();
+                    return f;
+                })
                 .finally(() => this.downloading.delete(track.id));
             this.downloading.set(track.id, p);
         }

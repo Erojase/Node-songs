@@ -42,6 +42,13 @@ export class Queue {
         this.advance();
     }
 
+    /** Replace the queue with already-downloaded songs: they are never searched again, so this works offline. */
+    public playCached(tracks: Track[]) {
+        this.upcoming.length = 0;
+        this.upcoming.push(...tracks.map((track): QueueItem => ({ label: track.title, track, state: "ready", job: Promise.resolve() })));
+        this.advance();
+    }
+
     /** Skip to the next song. False when nothing is queued. */
     public next(): boolean {
         if (!this.upcoming.length) return false;

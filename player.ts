@@ -44,6 +44,7 @@ export interface FetcherLike {
     resolve(q: string): Promise<Track>;
     cachedFile(t: Track): string | undefined;
     ensureFile(t: Track): Promise<string>;
+    cachedTracks?(): Track[];
     prefetch(t: Track): void;
     progressiveFile?(t: Track): Promise<ProgressiveFile | undefined>;
     /** ~30s clip already downloaded to a local file (fast); undefined = none. */
@@ -329,6 +330,11 @@ export class Player {
         const track = await this.fetcher.resolve(item.id ? this.ytUrlPrefix + item.id : item.keyword ?? '');
         await (this.fetcher.cachedFile(track) ?? this.fetcher.ensureFile(track));
         return track;
+    }
+
+    /** Songs already on disk (offline playback). */
+    public cachedTracks(): Track[] {
+        return this.fetcher.cachedTracks?.() ?? [];
     }
 
     /** Play a track from `prepare` (instant when the file is cached). */

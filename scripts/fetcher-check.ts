@@ -110,6 +110,14 @@ async function main() {
     assert.strictEqual(calls(), before + 1, 'partial track goes straight to the yt-dlp download');
     assert.strictEqual(fs.readFileSync(full, 'utf8'), 'data\n', 'full file came from yt-dlp, not the partial stream URL');
     assert.strictEqual(pf.cachedFile(pt), full);
+    assert.ok(!fs.existsSync(pv.file), 'preview is deleted once the full file is downloaded');
+
+    // offline list: full files only, titles from the search cache, id when unknown
+    const off = path.join(tmp, 'offline');
+    fs.mkdirSync(path.join(off, 'x.ytdlp.part'), { recursive: true });
+    for (const f of ['abc.m4a', 'zzz.mp3', 'preview-abc.m4a', 'y.part', '.DS_Store']) fs.writeFileSync(path.join(off, f), '');
+    fs.writeFileSync(path.join(off, 'search-cache.v4.json'), JSON.stringify({ q: { track: { id: 'abc', title: 'A Song' }, at: 0 } }));
+    assert.deepStrictEqual(mk(off).cachedTracks().map(t => t.title), ['A Song', 'zzz']);
 
     // failures reject
     process.env.YTDLP_BIN = '/nonexistent/yt-dlp';

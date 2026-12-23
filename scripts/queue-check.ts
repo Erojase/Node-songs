@@ -124,6 +124,16 @@ async function main() {
     await sleep(20);
     assert.strictEqual(q.current, undefined);
 
+    // offline: cached tracks replace the queue and play back to back without preparing (no network)
+    f = fake();
+    q = new Queue(f.player, () => { }, () => { });
+    q.playCached([{ id: "1", title: "one" }, { id: "2", title: "two" }]);
+    await sleep(20);
+    f.end();
+    await sleep(20);
+    assert.deepStrictEqual(f.log.played, ["one", "two"]);
+    assert.deepStrictEqual(f.log.prepared, []);
+
     console.log("queue-check OK");
 }
 

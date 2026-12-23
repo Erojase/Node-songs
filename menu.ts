@@ -46,6 +46,7 @@ export class Menu {
         ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
         ["Playlists", "list, create, play, add songs", () => this.showPlaylistMenu()],
+        ["Offline", "play downloaded songs, no internet needed", () => this.playOffline()],
         ["Settings", "cache cap, TTL, and playback options", () => this.showSettings()],
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
@@ -475,6 +476,17 @@ export class Menu {
         });
         const i = await this.select(`results for "${truncate(query, 40)}"`, rows);
         return i === undefined ? undefined : { title: results[i].title, link: `https://www.youtube.com/watch?v=${results[i].id}` };
+    }
+
+    private async playOffline() {
+        const tracks = this.player.cachedTracks();
+        if (!tracks.length) {
+            this.setToast("No downloaded songs yet", "error");
+            return;
+        }
+        const rows = tracks.map((s) => `${s.title}${s.artist ? ` · ${s.artist}` : ""}`);
+        // enter plays from the chosen song to the end of the list
+        await this.select("offline songs", rows, (i) => this.queue.playCached(tracks.slice(i)));
     }
 
     private async addToQueue() {
