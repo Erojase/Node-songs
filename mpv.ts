@@ -39,6 +39,7 @@ export class Mpv {
     private seeking = false; // until mpv accepts the seek, time-pos is from before it
     private dead = false;
     private killed = false;
+    private failed = false; // IPC is gone for good, though mpv may still be alive
     private isPaused: boolean;
     private time: number;
     private stamp?: number; // when `time` arrived from mpv; unset = frozen
@@ -123,7 +124,7 @@ export class Mpv {
     }
 
     private send(command: unknown[], reply?: Pending): void {
-        if (this.dead || this.killed) return reply?.(undefined);
+        if (this.dead || this.killed || this.failed) return reply?.(undefined);
         const id = ++this.requestId;
         if (reply) this.pending.set(id, reply);
         const line = JSON.stringify({ command, request_id: id }) + '\n';
@@ -139,13 +140,14 @@ export class Mpv {
                 const retry = () => {
                     socket.destroy();
                     if (Date.now() < deadline) return void setTimeout(attempt, 20);
-                    this.dropPending();
+                    this.disconnected();
                     resolve(false);
                 };
                 socket.once('error', retry);
                 socket.once('connect', () => {
                     socket.removeListener('error', retry);
-                    socket.on('error', () => {}); // mpv quitting; 'exit' handles it
+                    socket.on('error', () => {}); // 'close' follows
+                    socket.on('close', () => this.disconnected());
                     if (this.dead || this.killed) { socket.destroy(); return resolve(false); }
                     this.socket = socket;
                     this.listen(socket);
@@ -188,6 +190,12 @@ export class Mpv {
         this.stamp = undefined;
         this.cleanup();
         if (!this.killed) this.onExit(code);
+    }
+
+    private disconnected(): void {
+        this.failed = true;
+        this.socket = undefined;
+        this.dropPending();
     }
 
     private dropPending(): void {

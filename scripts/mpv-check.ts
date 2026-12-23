@@ -73,6 +73,18 @@ async function main() {
     const bad = exit(wav);
     assert.strictEqual(await bad.code, 1, 'spawn error');
     assert.strictEqual(await bad.m.ready, false);
+
+    // alive but never opens the socket: ready gives up, later reads must still resolve
+    if (process.platform !== 'win32') {
+        const fake = path.join(tmp, 'fake-mpv');
+        fs.writeFileSync(fake, '#!/bin/sh\nexec sleep 10\n', { mode: 0o755 });
+        process.env.MPV_BIN = fake;
+        const hung = new Mpv(wav, { volume: 0 });
+        assert.strictEqual(await hung.ready, false);
+        const late = await Promise.race([hung.readPosition(), sleep(500).then(() => 'hung')]);
+        hung.kill();
+        assert.strictEqual(late, undefined, 'readPosition after ready false');
+    }
     if (bin === undefined) delete process.env.MPV_BIN; else process.env.MPV_BIN = bin;
 
     await sleep(200);
