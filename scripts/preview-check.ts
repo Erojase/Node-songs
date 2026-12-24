@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { FetcherLike, Player, PlayerState } from '../player';
 import { Track } from '../fetcher';
+import { dataDir } from '../paths';
 import { killAll, pids } from './procs';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -290,6 +291,12 @@ async function main() {
     assert.deepStrictEqual(unhandled, [], 'unhandled rejection');
     console.log('preview-check OK');
 }
+
+// a failed crossfade only says why in the playback log
+process.on('exit', code => {
+    const file = path.join(dataDir, 'temp', 'playback.log');
+    if (code && fs.existsSync(file)) console.log(fs.readFileSync(file, 'utf8').split('\n').slice(-30).join('\n'));
+});
 
 main().then(
     () => { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); process.exit(0); },
