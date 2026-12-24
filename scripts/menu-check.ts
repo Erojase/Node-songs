@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import { PassThrough } from "stream";
 import { Input } from "../input";
+import { History } from "../history";
 import { LyricsClient } from "../lyrics";
 import { Menu } from "../menu";
 import { PlayerState } from "../player";
@@ -21,12 +22,14 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     const input = new Input();
     const press = async (name: string) => { (input as any).push({ name, ch: "" }); await tick(); };
     const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0, currentTrack: undefined as any,
-        playQuery: async () => {}, prepare: async () => ({ id: "x", title: "x" }), searchUrl: async (k: string) => `u:${k}` };
+        playQuery: async () => {}, prepare: async () => ({ id: "x", title: "x" }), searchUrl: async (k: string) => `u:${k}`,
+        lookup: async (url: string) => ({ id: url.slice(-11), title: "Linked\x1b[2J song" }) };
     const values: any = { cacheSizeMb: 500, cacheAgeDays: 30, streamTtlHours: 1, progressive: false, volume: 50 };
     const settings = { get: (k: string) => values[k], set: (k: string, v: unknown) => { values[k] = v; } };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menu-check-"));
     const playlists = new Playlist(player as any, dir);
-    const menu = new Menu(player as any, playlists, input, settings as any);
+    const history = new History(path.join(os.tmpdir(), `menu-check-history-${process.pid}.json`));
+    const menu = new Menu(player as any, playlists, input, settings as any, history);
     void menu.run();
     await tick();
 
@@ -58,6 +61,34 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     await tick();
     assert.strictEqual(songs("mix"), "a,b,c");
     assert.ok(frame.includes("Imported 3, skipped 0"), "import result is shown");
+
+    // a pasted video link is added without a search; a playlist URL is imported through (a fake) yt-dlp
+    playlists.CreatePlaylist("links");
+    answer = "https://youtu.be/dQw4w9WgXcQ?si=x";
+    await open("Add Song");
+    for (const k of ["return"]) await press(k); // "links" sorts first
+    await tick();
+    assert.deepStrictEqual(playlists.GetSongs("links"), [{ name: "Linked [2J song", link: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }]);
+
+    const fake = path.join(dir, "fake-yt-dlp");
+    const entries = [
+        { id: "aaaaaaaaaaa", title: "One\u001b" },
+        { id: "bbbbbbbbbbb", title: "[Private video]" },
+        { id: "../../etc", title: "bad id" },
+        { id: "ccccccccccc", title: "Two" },
+    ];
+    fs.writeFileSync(fake, `#!/bin/sh\ncat <<'END'\n${entries.map((e) => JSON.stringify(e)).join("\n")}\nnot json\nnull\nEND\n`, { mode: 0o755 });
+    process.env.YTDLP_BIN = fake;
+    answer = "https://www.youtube.com/playlist?list=PL123";
+    await open("Import Song List");
+    await press("return");
+    for (let i = 0; i < 200 && !frame.includes("Imported"); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(frame.includes("Imported 2, skipped 0"), "playlist import result is shown");
+    assert.deepStrictEqual(playlists.GetSongs("links").slice(1), [
+        { name: "One", link: "https://www.youtube.com/watch?v=aaaaaaaaaaa" },
+        { name: "Two", link: "https://www.youtube.com/watch?v=ccccccccccc" },
+    ]);
+    playlists.DeletePlaylist("links");
 
     await open("Move Song");
     for (const k of ["return", "return", "end", "return", "escape"]) await press(k);
@@ -129,6 +160,36 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     assert.ok(frame.includes("words of Two"), "chosen match is shown");
     await press("escape");
     assert.strictEqual(selected(), "Lyrics", "esc leaves lyrics");
+
+    // history: empty, then add a played song to a playlist, then play it again
+    const openHistory = async () => {
+        while (selected() !== "History") await press("down");
+        await press("return");
+    };
+    await openHistory();
+    assert.ok(frame.includes("(empty)"), "empty history");
+    await press("escape");
+    history.add({ id: "audius-1", title: "Old Song", artist: "Band", source: "audius" });
+    history.add({ id: "aaaaaaaaaaa", title: "New Song" });
+    fs.mkdirSync(dir);
+    playlists.CreatePlaylist("kept");
+    await openHistory();
+    assert.ok(frame.indexOf("New Song") < frame.indexOf("Old Song · Band"), "newest first");
+    for (const k of ["return", "down", "return", "return"]) await press(k);
+    await tick();
+    assert.deepStrictEqual(playlists.GetSongs("kept"), [{ name: "New Song", link: "https://www.youtube.com/watch?v=aaaaaaaaaaa" }]);
+    // not a YouTube song: the playlist link comes from a search by title
+    for (const k of ["down", "return", "down", "return", "return"]) await press(k);
+    await tick();
+    assert.deepStrictEqual(playlists.GetSongs("kept")[1], { name: "Old Song", link: "u:Old Song" });
+    let replayed = "";
+    (player as any).playPrepared = async (t: any) => { replayed = t.id; };
+    for (const k of ["return", "return"]) await press(k);
+    await tick();
+    assert.strictEqual(replayed, "audius-1", "play again");
+    await press("escape");
+    assert.strictEqual(selected(), "History", "esc leaves history");
+    fs.rmSync(dir, { recursive: true });
 
     // a lone Esc must not wait for readline's default 500ms
     const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });

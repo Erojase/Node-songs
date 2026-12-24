@@ -19,11 +19,14 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv 
 - Queued songs are downloaded one at a time while the current one plays (the next 3 are prepared ahead), so the next song starts instantly.
 - **Queue** shows what is next and its download state; enter removes the selected song.
 - On the main menu, `r` cycles repeat (off, all, one) and `s` toggles shuffle. Repeat one replays the song when it ends; `n` still moves on. Turning shuffle off keeps the current order.
+- **Radio** (Settings → *Radio when queue ends*, off by default): when the queue runs out, up to 10 related songs from YouTube's Mix for the last one are queued, skipping songs in your history. It costs one extra YouTube request per refill, and works only after a YouTube song. Repeat all never runs out, so it never triggers there.
 - `n` skips to the next queued song. **Play Song** plays now and keeps the queue; **Play Playlist** replaces the queue with the playlist.
-- **Playlists** also offers shuffle play, removing and moving songs, renaming, deleting (asks first) and importing a text file with one song per line.
+- **Playlists** also offers shuffle play, removing and moving songs, renaming, deleting (asks first) and importing a text file with one song per line or a YouTube playlist URL (up to 500 videos).
+- Wherever a song name is asked for, you can paste a YouTube video link instead.
 - After 3 songs in a row fail to start (for example with no network), the queue stops and keeps the remaining songs; `n` resumes.
-- The queue lives in memory only; it is empty after a restart.
+- The current song and the upcoming list are saved to `temp/queue.json` and come back on the next start. Nothing plays by itself; `n` starts the first one.
 - **Offline** lists the songs already downloaded and needs no internet. Enter plays from that song to the end of the list, replacing the queue. Lyrics still need a connection.
+- **History** lists the last 100 songs played, newest first (saved in `history.json`). Choose one to play it again (the queue is kept) or add it to a playlist.
 
 ## Progressive playback (experimental)
 

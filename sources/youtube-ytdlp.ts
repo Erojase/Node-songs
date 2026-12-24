@@ -1,5 +1,32 @@
+import { cleanTitle } from '../links';
 import type { SearchResult, Source, SourceHit } from './types';
 import { runYtDlp } from './ytdlp';
+
+// shortcut: longer playlists are cut here, page through them if anyone needs more
+export const PLAYLIST_MAX = 500;
+
+/** The videos of a playlist URL (from parseLink), without extracting any of them. */
+export async function youtubePlaylist(url: string, max = PLAYLIST_MAX): Promise<{ name: string; link: string }[]> {
+    const out = await runYtDlp([
+        url, '--flat-playlist', '--no-warnings', '--no-cache-dir', '--playlist-end', String(max),
+        '-O', '%(.{id,title})j'
+    ], 60000);
+    return out.split('\n').flatMap(line => {
+        let entry: { id?: unknown; title?: unknown };
+        try { entry = JSON.parse(line) ?? {}; } catch { return []; }
+        const { id, title } = entry;
+        if (typeof id !== 'string' || !/^[\w-]{11}$/.test(id) || typeof title !== 'string') return [];
+        const name = cleanTitle(title);
+        if (!name || /^\[(deleted|private) video\]$/i.test(name)) return [];
+        return [{ name, link: `https://www.youtube.com/watch?v=${id}` }];
+    });
+}
+
+/** YouTube's "Mix" for a video (the seed comes first): one request. Empty, with no request, for other sources. */
+export async function youtubeRelated({ id, source }: { id: string; source?: string }) {
+    if ((source && source !== 'youtube') || !/^[\w-]{11}$/.test(id)) return [];
+    return youtubePlaylist(`https://www.youtube.com/watch?v=${id}&list=RD${id}`, 25);
+}
 
 /** YouTube via the pinned yt-dlp. Slowest YouTube path (~3.5s) but the most robust: last resort among full-track sources. */
 export class YtDlpYoutubeSource implements Source {

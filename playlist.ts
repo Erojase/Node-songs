@@ -134,12 +134,13 @@ export class Playlist {
         return a;
     }
 
-    public async ImportSongs(playlistName: string, names: string[]):
+    public async ImportSongs(playlistName: string, songs: (string | ISong)[]):
         Promise<{ added: number; skipped: number; failed: { name: string; error: string }[] }> {
         const res = { added: 0, skipped: 0, failed: [] as { name: string; error: string }[] };
-        for (const name of names) {
+        for (const song of songs) {
+            const { name, link } = typeof song === "string" ? { name: song, link: undefined } : song;
             try {
-                if (await this.AddSong(playlistName, name)) res.added++; else res.skipped++;
+                if (await this.AddSong(playlistName, name, link)) res.added++; else res.skipped++;
             } catch (e) {
                 res.failed.push({ name, error: e instanceof Error ? e.message : String(e) });
             }

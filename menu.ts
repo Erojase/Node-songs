@@ -6,11 +6,15 @@ import { Queue } from "./queue";
 import type { Track } from "./fetcher";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
 import type { Settings } from "./settings";
+import { History } from "./history";
+import { youtubeRelated } from "./sources/youtube-ytdlp";
+import { HistoryScreen } from "./screens/history";
 import { LyricsScreen } from "./screens/lyrics";
-import { PlaylistsScreen } from "./screens/playlists";
+import { Pickers, PlaylistsScreen } from "./screens/playlists";
 import { Help, Screen, SEEK, ScreenContext } from "./screens/screen";
 import { SettingsScreen } from "./screens/settings";
 import { searchYoutube } from "./sources";
+import { cleanTitle, Link, parseLink } from "./links";
 
 const STATE_GLYPH = { queued: "·", preparing: "downloading…", ready: "✓ ready", failed: "✗ failed" } as const;
 
@@ -30,6 +34,7 @@ export class Menu {
     private readonly lyrics: LyricsScreen;
     private readonly playlists: PlaylistsScreen;
     private readonly settingsScreen: SettingsScreen;
+    private readonly historyScreen: HistoryScreen;
 
     private readonly options: [string, string, () => Promise<void>][] = [
         ["Play Song", "search YouTube, pick a result, play it", () => this.playSong()],
@@ -37,13 +42,16 @@ export class Menu {
         ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
         ["Playlists", "play, edit and import playlists", () => this.playlists.run()],
+        ["History", "play recent songs again or save them", () => this.historyScreen.run()],
         ["Offline", "play downloaded songs, no internet needed", () => this.playOffline()],
         ["Settings", "cache cap, TTL, and playback options", () => this.settingsScreen.run()],
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings) {
-        this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"));
+    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History(), queueFile?: string) {
+        this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"), Math.random, queueFile);
+        this.queue.onPlayed = (track) => history.add(track);
+        this.queue.radio = { on: () => settings.get("radio"), related: youtubeRelated, heard: () => history.list() };
         const ctx: ScreenContext = {
             theme: this.theme,
             player,
@@ -56,11 +64,15 @@ export class Menu {
         };
         this.lyrics = new LyricsScreen(ctx);
         this.settingsScreen = new SettingsScreen(ctx, settings);
-        this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, {
+        const pickers: Pickers = {
             select: (title, source, onEnter, enterLabel, start) => this.select(title, source, onEnter, enterLabel, start),
             pickSong: (query) => this.pickSong(query),
             busy: (crumb, text, work) => this.busy(crumb, text, work),
-        });
+        };
+        this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, pickers);
+        this.historyScreen = new HistoryScreen(ctx, history, this.queue, pickers, this.playlists);
+        const restored = this.queue.upcoming.length;
+        if (restored) this.setToast(`Restored ${restored} song${restored > 1 ? "s" : ""} from last time: press n to play`);
     }
 
     private get nowPlaying(): string {
@@ -91,7 +103,7 @@ export class Menu {
                         const h: Help = [["↑↓", "move"], ["enter", "select"]];
                         if (this.player.state !== PlayerState.Idle) h.push(["←→", "seek"]);
                         h.push(["space", "play/pause"]);
-                        if (this.queue.upcoming.length) h.push(["n", "next"]);
+                        if (this.queue.upcoming.length || (this.queue.current && this.settings.get("radio"))) h.push(["n", "next"]);
                         h.push(["l", "lyrics"], ["+/-", "volume"], ["q", "quit"]);
                         return h;
                     },
@@ -343,8 +355,21 @@ export class Menu {
         }
     }
 
-    /** Search and let the user choose. Nothing is downloaded here. */
+    /** A pasted link names the song itself: no search, only its title is looked up. */
+    private async linkedSong(link: Link): Promise<{ title: string; link: string } | undefined> {
+        const url = link.video;
+        if (!url) {
+            this.setToast(link.playlist ? "That is a playlist: use Playlists > Import Song List" : "Only YouTube links are supported", "error");
+            return undefined;
+        }
+        const track = await this.busy("loading", "Loading the link...", () => this.player.lookup(url));
+        return { title: cleanTitle(track.title), link: url };
+    }
+
+    /** Search (or take a pasted link) and let the user choose. Nothing is downloaded here. */
     private async pickSong(query: string): Promise<{ title: string; link: string } | undefined> {
+        const pasted = parseLink(query);
+        if (pasted) return this.linkedSong(pasted);
         const results = await this.busy("searching", `Searching ${this.theme.bold(truncate(`"${query}"`, 60))}...`, () => searchYoutube(query));
         if (!results.length) {
             this.setToast(`No results for "${query}"`, "error");
