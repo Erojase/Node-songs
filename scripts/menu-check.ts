@@ -1,9 +1,13 @@
 import assert from "assert";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { PassThrough } from "stream";
 import { Input } from "../input";
 import { LyricsClient } from "../lyrics";
 import { Menu } from "../menu";
 import { PlayerState } from "../player";
+import { Playlist } from "../playlist";
 
 // capture frames instead of drawing them
 let frame = "";
@@ -16,10 +20,13 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
 (async () => {
     const input = new Input();
     const press = async (name: string) => { (input as any).push({ name, ch: "" }); await tick(); };
-    const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0, currentTrack: undefined as any };
+    const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0, currentTrack: undefined as any,
+        playQuery: async () => {}, prepare: async () => ({ id: "x", title: "x" }), searchUrl: async (k: string) => `u:${k}` };
     const values: any = { cacheSizeMb: 500, cacheAgeDays: 30, streamTtlHours: 1, progressive: false };
     const settings = { get: (k: string) => values[k], set: (k: string, v: unknown) => { values[k] = v; } };
-    const menu = new Menu(player as any, {} as any, input, settings as any);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menu-check-"));
+    const playlists = new Playlist(player as any, dir);
+    const menu = new Menu(player as any, playlists, input, settings as any);
     void menu.run();
     await tick();
 
@@ -29,7 +36,59 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     await press("down"); // wraps to the first item
     while (selected() !== "Playlists") await press("down");
     await press("return");
-    for (const label of ["List Playlists", "Create Playlist", "Play Playlist", "Add Song"]) assert.ok(frame.includes(label), label);
+    for (const label of ["List Playlists", "Create Playlist", "Play Playlist", "Shuffle Play", "Add Song", "Remove Song",
+        "Move Song", "Import Song List", "Rename Playlist", "Delete Playlist"]) assert.ok(frame.includes(label), label);
+
+    let answer = "";
+    input.getWord = async () => answer;
+    const open = async (label: string) => {
+        await press("home");
+        while (selected() !== label) await press("down");
+        await press("return");
+    };
+    const songs = (name: string) => playlists.GetSongs(name).map((s) => s.name).join();
+    playlists.CreatePlaylist("mix");
+
+    // import: a quoted path, as a terminal drag-and-drop may give it
+    const list = path.join(dir, "my songs.txt");
+    fs.writeFileSync(list, "a\nb\nc\n");
+    answer = `'${list}'`;
+    await open("Import Song List");
+    await press("return");
+    await tick();
+    assert.strictEqual(songs("mix"), "a,b,c");
+    assert.ok(frame.includes("Imported 3, skipped 0"), "import result is shown");
+
+    await open("Move Song");
+    for (const k of ["return", "return", "end", "return", "escape"]) await press(k);
+    assert.strictEqual(songs("mix"), "b,c,a");
+
+    await open("Remove Song");
+    for (const k of ["return", "down", "return", "escape"]) await press(k);
+    assert.strictEqual(songs("mix"), "b,a");
+
+    await open("Shuffle Play");
+    await press("return");
+    assert.ok(frame.includes('Shuffling "mix" (2 songs)'), "shuffle play");
+
+    answer = "best";
+    await open("Rename Playlist");
+    await press("return");
+    assert.deepStrictEqual(playlists.ListPlaylists(), ["best"]);
+
+    // delete needs an explicit yes; the default and esc keep the playlist
+    await open("Delete Playlist");
+    await press("return");
+    await press("return");
+    assert.deepStrictEqual(playlists.ListPlaylists(), ["best"]);
+    await open("Delete Playlist");
+    await press("return");
+    await press("escape");
+    assert.deepStrictEqual(playlists.ListPlaylists(), ["best"]);
+    await open("Delete Playlist");
+    for (const k of ["return", "down", "return"]) await press(k);
+    assert.deepStrictEqual(playlists.ListPlaylists(), []);
+    fs.rmSync(dir, { recursive: true });
     await press("escape");
     assert.strictEqual(selected(), "Playlists", "esc leaves the submenu");
 

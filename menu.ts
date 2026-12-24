@@ -7,6 +7,7 @@ import type { Track } from "./fetcher";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
 import type { Settings } from "./settings";
 import { LyricsScreen } from "./screens/lyrics";
+import { PlaylistsScreen } from "./screens/playlists";
 import { Help, Screen, SEEK, ScreenContext } from "./screens/screen";
 import { SettingsScreen } from "./screens/settings";
 import { searchYoutube } from "./sources";
@@ -27,6 +28,7 @@ export class Menu {
     private active = false;
     private readonly queue: Queue;
     private readonly lyrics: LyricsScreen;
+    private readonly playlists: PlaylistsScreen;
     private readonly settingsScreen: SettingsScreen;
 
     private readonly options: [string, string, () => Promise<void>][] = [
@@ -34,13 +36,13 @@ export class Menu {
         ["Lyrics", "show synced lyrics for the current song", () => this.lyrics.run()],
         ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
-        ["Playlists", "list, create, play, add songs", () => this.showPlaylistMenu()],
+        ["Playlists", "play, edit and import playlists", () => this.playlists.run()],
         ["Offline", "play downloaded songs, no internet needed", () => this.playOffline()],
         ["Settings", "cache cap, TTL, and playback options", () => this.settingsScreen.run()],
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, private playlist: Playlist, private input: Input, settings: Settings) {
+    constructor(private player: Player, playlist: Playlist, private input: Input, settings: Settings) {
         this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"));
         const ctx: ScreenContext = {
             theme: this.theme,
@@ -54,6 +56,11 @@ export class Menu {
         };
         this.lyrics = new LyricsScreen(ctx);
         this.settingsScreen = new SettingsScreen(ctx, settings);
+        this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, {
+            select: (title, source, onEnter, enterLabel, start) => this.select(title, source, onEnter, enterLabel, start),
+            pickSong: (query) => this.pickSong(query),
+            busy: (crumb, text, work) => this.busy(crumb, text, work),
+        });
     }
 
     private get nowPlaying(): string {
@@ -310,16 +317,6 @@ export class Menu {
         }
     }
 
-    private async pickPlaylist(title: string): Promise<string | undefined> {
-        const playlists = this.playlist.ListPlaylists();
-        if (!playlists.length) {
-            this.setToast("No playlists yet. Use Create Playlist first.", "error");
-            return undefined;
-        }
-        const i = await this.select(title, playlists);
-        return i === undefined ? undefined : playlists[i];
-    }
-
     private async playSong() {
         const query = await this.prompt("Which song?");
         if (!query) return;
@@ -385,60 +382,5 @@ export class Menu {
         const items = () => this.queue.upcoming.map((it, i) =>
             `${String(i + 1).padStart(2)}. ${it.label}  ${it.state === "failed" ? `✗ ${it.error ?? "failed"}` : STATE_GLYPH[it.state]}`);
         await this.select("Queue", items, (i) => this.queue.remove(i), "remove");
-    }
-
-    private async showPlaylistMenu() {
-        const items: [string, () => Promise<void>][] = [
-            ["List Playlists", () => this.listPlaylists()],
-            ["Create Playlist", () => this.createPlaylist()],
-            ["Play Playlist", () => this.playPlaylist()],
-            ["Add Song", () => this.addSong()],
-        ];
-        let i: number | undefined = 0;
-        for (;;) {
-            i = await this.select("Playlist options", items.map(([label]) => label), undefined, "play", i);
-            if (i === undefined) return;
-            this.setToast();
-            await items[i][1]();
-        }
-    }
-
-    private async listPlaylists() {
-        const name = await this.pickPlaylist("Playlists");
-        if (!name) return;
-        const songs = this.playlist.GetSongs(name);
-        await this.select(`${name} · ${songs.length} songs`,
-            songs.map((s, i) => `${String(i + 1).padStart(2)}. ${s.name}`),
-            (i) => this.queue.playNow(songs[i].name, songs[i].link));
-    }
-
-    private async createPlaylist() {
-        const name = await this.prompt("Name of the new playlist?");
-        if (!name) return;
-        this.setToast(this.playlist.CreatePlaylist(name) ? `Playlist "${name}" created` : `Playlist "${name}" already exists`);
-    }
-
-    private async playPlaylist() {
-        const name = await this.pickPlaylist("Play playlist");
-        if (!name) return;
-        const songs = this.playlist.GetSongs(name);
-        if (!songs.length) {
-            this.setToast(`Playlist "${name}" is empty`, "error");
-            return;
-        }
-        this.queue.clear();
-        songs.forEach((song, i) => (i === 0 ? this.queue.playNow(song.name, song.link) : this.queue.add(song.name, song.link)));
-        this.setToast(`Playing "${name}" (${songs.length} songs)`);
-    }
-
-    private async addSong() {
-        const name = await this.pickPlaylist("Select playlist");
-        if (!name) return;
-        const query = await this.prompt(`Song to add to ${name}?`);
-        if (!query) return;
-        const song = await this.pickSong(query);
-        if (!song) return;
-        const added = await this.playlist.AddSong(name, song.title, song.link);
-        this.setToast(added ? `"${song.title}" added to ${name}` : `"${song.title}" is already in ${name}`);
     }
 }
