@@ -41,25 +41,41 @@ pub fn friendly_error(message: &str) -> String {
             None => rest.strip_suffix('"').unwrap_or(rest),
         })
     };
-    let song = |name: &str| name.chars().take(80).collect::<String>();
+    // Engine messages already written for the user; anything else unmatched is technical.
+    const PLAIN: [&str; 5] = [
+        "Nothing queued after this song",
+        "Invalid playlist name",
+        "Playlist \"",
+        "No playlist \"",
+        "Already in \"",
+    ];
+    let couldnt = |verb: &str, song: Option<&str>| {
+        let song = song.map_or("that song".to_string(), |name| {
+            format!("\"{}\"", name.chars().take(60).collect::<String>())
+        });
+        format!(
+            "Couldn't {verb} {song}. It may be unavailable, or your internet connection may be down."
+        )
+    };
+    let ytdlp = [": yt-dlp failed:", ": yt-dlp produced no file"]
+        .iter()
+        .find_map(|marker| message.split_once(marker));
+
     let text = if message.starts_with("queue stopped after") {
-        "Several songs in a row couldn't play. Check your internet connection, then press Next."
+        "Several songs in a row couldn't play. They may be unavailable, or your internet connection may be down. Press Next to retry."
             .to_string()
     } else if let Some(name) = named("No source could play \"") {
-        format!(
-            "Couldn't play \"{}\". Check your internet connection.",
-            song(name)
-        )
+        couldnt("play", Some(name))
     } else if let Some(name) = named("Could not download \"") {
-        format!(
-            "Couldn't download \"{}\". Check your internet connection.",
-            song(name)
-        )
+        couldnt("download", Some(name))
+    } else if let Some((label, _)) = ytdlp {
+        couldnt("play", Some(label).filter(|l| *l != "radio"))
+    } else if message.starts_with("yt-dlp ") {
+        couldnt("play", None)
+    } else if PLAIN.iter().any(|start| message.starts_with(start)) {
+        message.lines().next().unwrap_or_default().to_string()
     } else {
-        match message.trim().lines().next() {
-            Some(line) => line.to_string(),
-            None => "Something went wrong.".to_string(),
-        }
+        "Something went wrong. Please try again.".to_string()
     };
     if text.chars().count() > MAX {
         text.chars().take(MAX - 1).chain(['…']).collect()
@@ -90,7 +106,10 @@ mod tests {
         m.apply(Event::Error {
             message: "no".into(),
         });
-        assert_eq!(m.error.as_deref(), Some("no"));
+        assert_eq!(
+            m.error.as_deref(),
+            Some("Something went wrong. Please try again.")
+        );
         let state = r#"{"event":"state","playback":"idle","current":null,"position":0,"duration":null,"volume":40,"upcoming":[]}"#;
         m.apply(serde_json::from_str(state).unwrap());
         assert_eq!(m.state.as_ref().unwrap().volume, 40.0);
@@ -107,27 +126,57 @@ mod tests {
         let raw = r#"x: No source could play "x" (youtube: ERROR "a" (403); soundcloud: none)"#;
         assert_eq!(
             friendly_error(raw),
-            r#"Couldn't play "x". Check your internet connection."#
+            r#"Couldn't play "x". It may be unavailable, or your internet connection may be down."#
         );
         assert_eq!(
             friendly_error(r#"radio: No source could play "a "b" c""#),
-            r#"Couldn't play "a "b" c". Check your internet connection."#
+            r#"Couldn't play "a "b" c". It may be unavailable, or your internet connection may be down."#
         );
         assert_eq!(
             friendly_error(r#"x: Could not download "Song" (youtube)"#),
-            r#"Couldn't download "Song". Check your internet connection."#
+            r#"Couldn't download "Song". It may be unavailable, or your internet connection may be down."#
         );
         assert_eq!(
             friendly_error(r#"queue stopped after 3 failures (n resumes). x: boom"#),
-            "Several songs in a row couldn't play. Check your internet connection, then press Next."
+            "Several songs in a row couldn't play. They may be unavailable, or your internet connection may be down. Press Next to retry."
         );
         assert_eq!(
             friendly_error("Nothing queued after this song"),
             "Nothing queued after this song"
         );
-        assert_eq!(friendly_error("boom\nstack trace"), "boom");
-        assert_eq!(friendly_error(&"é".repeat(500)).chars().count(), 160);
-        assert_eq!(friendly_error(" \n"), "Something went wrong.");
+        for (raw, name) in [
+            (
+                "Song: yt-dlp failed: ERROR: [youtube] abc: Video unavailable",
+                "Song",
+            ),
+            ("Song: yt-dlp produced no file for abc", "Song"),
+            ("yt-dlp failed: ERROR: [youtube] abc: Sign in", ""),
+            ("radio: yt-dlp failed: spawn ENOENT", ""),
+        ] {
+            let song = if name.is_empty() {
+                "that song".to_string()
+            } else {
+                format!("\"{name}\"")
+            };
+            assert_eq!(
+                friendly_error(raw),
+                format!(
+                    "Couldn't play {song}. It may be unavailable, or your internet connection may be down."
+                )
+            );
+        }
+        for raw in [
+            "Song: ENOSPC: no space left on device, write",
+            "Unknown command: x",
+            " \n",
+        ] {
+            assert_eq!(
+                friendly_error(raw),
+                "Something went wrong. Please try again."
+            );
+        }
+        let long = format!("Already in \"{}\"", "é".repeat(500));
+        assert_eq!(friendly_error(&long).chars().count(), 160);
     }
 
     #[test]
