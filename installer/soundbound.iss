@@ -14,6 +14,7 @@ Compression=lzma2
 SolidCompression=yes
 OutputDir=..\dist
 OutputBaseFilename=Soundbound-Setup
+SetupIconFile=..\gui\assets\icon.ico
 UninstallDisplayIcon={app}\soundbound.exe
 
 [InstallDelete]

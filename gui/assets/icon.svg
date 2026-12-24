@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Source of icon.ico (16 to 256 px). The groove lines are left out below 48 px. -->
+  <rect x="8" y="8" width="240" height="240" rx="28" fill="#f2f0e6"/>
+  <circle cx="128" cy="128" r="104" fill="#0b120e"/>
+  <g id="grooves" fill="none" stroke="#33473b" stroke-width="3"><circle cx="128" cy="128" r="92"/><circle cx="128" cy="128" r="78"/><circle cx="128" cy="128" r="64"/></g>
+  <path fill="#f2f0e6" fill-opacity=".16" d="M128 128 145 25.400A104 104 0 0 1 195 48.600ZM128 128 111 230.600A104 104 0 0 1 61 207.400Z"/>
+  <circle cx="128" cy="128" r="46" fill="#7ccf6b"/>
+  <circle cx="128" cy="128" r="9" fill="#0b120e"/>
+</svg>
