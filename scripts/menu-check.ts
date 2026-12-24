@@ -21,7 +21,8 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     const input = new Input();
     const press = async (name: string) => { (input as any).push({ name, ch: "" }); await tick(); };
     const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0, currentTrack: undefined as any,
-        playQuery: async () => {}, prepare: async () => ({ id: "x", title: "x" }), searchUrl: async (k: string) => `u:${k}` };
+        playQuery: async () => {}, prepare: async () => ({ id: "x", title: "x" }), searchUrl: async (k: string) => `u:${k}`,
+        lookup: async (url: string) => ({ id: url.slice(-11), title: "Linked\x1b[2J song" }) };
     const values: any = { cacheSizeMb: 500, cacheAgeDays: 30, streamTtlHours: 1, progressive: false, volume: 50 };
     const settings = { get: (k: string) => values[k], set: (k: string, v: unknown) => { values[k] = v; } };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menu-check-"));
@@ -58,6 +59,34 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     await tick();
     assert.strictEqual(songs("mix"), "a,b,c");
     assert.ok(frame.includes("Imported 3, skipped 0"), "import result is shown");
+
+    // a pasted video link is added without a search; a playlist URL is imported through (a fake) yt-dlp
+    playlists.CreatePlaylist("links");
+    answer = "https://youtu.be/dQw4w9WgXcQ?si=x";
+    await open("Add Song");
+    for (const k of ["return"]) await press(k); // "links" sorts first
+    await tick();
+    assert.deepStrictEqual(playlists.GetSongs("links"), [{ name: "Linked [2J song", link: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }]);
+
+    const fake = path.join(dir, "fake-yt-dlp");
+    const entries = [
+        { id: "aaaaaaaaaaa", title: "One\u001b" },
+        { id: "bbbbbbbbbbb", title: "[Private video]" },
+        { id: "../../etc", title: "bad id" },
+        { id: "ccccccccccc", title: "Two" },
+    ];
+    fs.writeFileSync(fake, `#!/bin/sh\ncat <<'END'\n${entries.map((e) => JSON.stringify(e)).join("\n")}\nnot json\nnull\nEND\n`, { mode: 0o755 });
+    process.env.YTDLP_BIN = fake;
+    answer = "https://www.youtube.com/playlist?list=PL123";
+    await open("Import Song List");
+    await press("return");
+    for (let i = 0; i < 200 && !frame.includes("Imported"); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(frame.includes("Imported 2, skipped 0"), "playlist import result is shown");
+    assert.deepStrictEqual(playlists.GetSongs("links").slice(1), [
+        { name: "One", link: "https://www.youtube.com/watch?v=aaaaaaaaaaa" },
+        { name: "Two", link: "https://www.youtube.com/watch?v=ccccccccccc" },
+    ]);
+    playlists.DeletePlaylist("links");
 
     await open("Move Song");
     for (const k of ["return", "return", "end", "return", "escape"]) await press(k);

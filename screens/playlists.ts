@@ -1,8 +1,10 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { parseLink } from "../links";
 import { ISong, parseSongList, Playlist } from "../playlist";
 import type { Queue } from "../queue";
+import { PLAYLIST_MAX, youtubePlaylist } from "../sources/youtube-ytdlp";
 import type { ScreenContext } from "./screen";
 
 /** List widgets and search that Menu shares with this screen. */
@@ -123,17 +125,26 @@ export class PlaylistsScreen {
     private async importSongs() {
         const name = await this.pickPlaylist("Import into playlist");
         if (!name) return;
-        const file = await this.ctx.prompt("Path of a text file with one song per line?");
-        if (!file) return;
-        const songs = parseSongList(fs.readFileSync(filePath(file), "utf-8"));
+        const from = await this.ctx.prompt("YouTube playlist URL, or path of a text file with one song per line?");
+        if (!from) return;
+        const link = parseLink(from);
+        if (link && !link.playlist) {
+            this.ctx.setToast("Not a YouTube playlist link", "error");
+            return;
+        }
+        const url = link?.playlist;
+        const songs = url
+            ? await this.ui.busy("importing", "Reading the playlist...", () => youtubePlaylist(url))
+            : parseSongList(fs.readFileSync(filePath(from), "utf-8"));
         if (!songs.length) {
-            this.ctx.setToast("No songs in that file", "error");
+            this.ctx.setToast(url ? "No videos in that playlist" : "No songs in that file", "error");
             return;
         }
         const { added, skipped, failed } = await this.ui.busy("importing", `Importing ${songs.length} songs into ${name}...`,
             () => this.playlist.ImportSongs(name, songs));
         const errors = failed.length ? `, ${failed.length} failed (${failed[0].name}: ${failed[0].error})` : "";
-        this.ctx.setToast(`Imported ${added}, skipped ${skipped}${errors}`, failed.length ? "error" : "info");
+        const cut = url && songs.length === PLAYLIST_MAX ? ` (first ${PLAYLIST_MAX} videos only)` : "";
+        this.ctx.setToast(`Imported ${added}, skipped ${skipped}${cut}${errors}`, failed.length ? "error" : "info");
     }
 
     private async renamePlaylist() {
