@@ -1,4 +1,7 @@
 import assert from "assert";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import type { Track } from "../fetcher";
 import { Queue } from "../queue";
 
@@ -248,6 +251,41 @@ async function main() {
     q.playCached(["1", "2", "3"].map((id) => ({ id, title: id })));
     assert.strictEqual(q.current?.label, "1");
     assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["3", "2"]);
+
+    // the current and upcoming songs survive a restart; nothing starts until asked
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "queue-"));
+    const file = path.join(dir, "temp", "queue.json");
+    f = fake(5);
+    q = new Queue(f.player, () => { }, () => { }, Math.random, file);
+    q.add("a"); // nothing else queued: its track must be saved too
+    await sleep(50);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, "utf8"))[0].track.id, "a");
+    q.add("b"); q.add("c", "https://youtube.com/watch?v=xyz");
+    await sleep(50);
+    f = fake(5);
+    q = new Queue(f.player, () => { }, () => { }, Math.random, file);
+    await sleep(30);
+    assert.strictEqual(q.current, undefined);
+    assert.deepStrictEqual(f.log.played, []);
+    assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["a", "b", "c"]);
+    assert.strictEqual(q.upcoming[2].link, "https://youtube.com/watch?v=xyz");
+    assert.strictEqual(q.next(), true);
+    await sleep(50);
+    assert.deepStrictEqual(f.log.played, ["a"]);
+    assert.ok(!f.log.prepared.includes("a"), "a saved track is not searched again");
+    // skipping past the end leaves nothing to restore
+    while (q.next()) await sleep(20);
+    f.end();
+    await sleep(20);
+    assert.strictEqual(new Queue(f.player, () => { }, () => { }, Math.random, file).upcoming.length, 0);
+    // a damaged or hand-edited file is ignored entry by entry, never fatal
+    for (const [text, labels] of [["not json", []], ['{"a":1}', []], ['[null,1,{"label":2},{"label":"ok","link":5,"track":{}}]', ["ok"]]] as const) {
+        fs.writeFileSync(file, text);
+        q = new Queue(f.player, () => { }, () => { }, Math.random, file);
+        assert.deepStrictEqual(q.upcoming.map((i) => i.label), labels);
+        assert.ok(q.upcoming.every((i) => i.link === undefined && i.track === undefined && i.state === "queued"));
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
 
     console.log("queue-check OK");
 }

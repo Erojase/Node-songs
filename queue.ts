@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import type { Track } from "./fetcher";
 import type { Player } from "./player";
 
@@ -19,6 +21,22 @@ type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "curre
 const LOOKAHEAD = 3; // songs prepared ahead of the current one (a long playlist is not downloaded in one go)
 const MAX_FAILURES = 3; // start failures in a row (no network) before the queue stops
 
+// A song with a known track goes straight to its file: it is never searched again.
+const item = (label: string, link?: string, track?: Track): QueueItem =>
+    track ? { label, link, track, state: "ready", job: Promise.resolve() } : { label, link, state: "queued" };
+
+// The saved file may be damaged or hand-edited: keep only the entries that make sense.
+function load(file: string): QueueItem[] {
+    try {
+        return (JSON.parse(fs.readFileSync(file, "utf8")) as any[])
+            .filter((e) => typeof e?.label === "string")
+            .map((e) => item(e.label, typeof e.link === "string" ? e.link : undefined,
+                typeof e.track?.id === "string" && typeof e.track.title === "string" ? e.track : undefined));
+    } catch {
+        return [];
+    }
+}
+
 /** Live queue: upcoming songs download one at a time while the current one plays, then play back to back. */
 export class Queue {
     public current: QueueItem | undefined;
@@ -29,8 +47,28 @@ export class Queue {
     private gen = 0; // bumped on every switch of the current song; stale async work compares against it
     private pumping = false;
     private failures = 0; // consecutive start failures
+    private saved = "";
+    private readonly onChange: () => void;
 
-    constructor(private player: PlayerLike, private onChange: () => void, private onError: (msg: string) => void, private rng: () => number = Math.random) { }
+    /** With `file`, the songs of the last session come back as upcoming; nothing plays until asked. */
+    constructor(private player: PlayerLike, onChange: () => void, private onError: (msg: string) => void, private rng: () => number = Math.random, private file?: string) {
+        if (file) this.upcoming.push(...load(file));
+        this.onChange = () => { this.save(); onChange(); };
+    }
+
+    // Called on every change, so a quit, crash or closed terminal loses nothing.
+    private save() {
+        if (!this.file) return;
+        const songs = this.current ? [this.current, ...this.upcoming] : this.upcoming;
+        const text = JSON.stringify(songs.map(({ label, link, track }) => ({ label, link, track })));
+        if (text === this.saved) return;
+        try {
+            fs.mkdirSync(path.dirname(this.file), { recursive: true });
+            fs.writeFileSync(this.file + ".part", text);
+            fs.renameSync(this.file + ".part", this.file);
+            this.saved = text;
+        } catch { /* best-effort */ }
+    }
 
     /** Line a song up. Starts right away when nothing is playing. */
     public add(label: string, link?: string) {
@@ -53,7 +91,7 @@ export class Queue {
     public playCached(tracks: Track[]) {
         this.failures = 0;
         this.upcoming.length = 0;
-        this.upcoming.push(...tracks.map((track): QueueItem => ({ label: track.title, track, state: "ready", job: Promise.resolve() })));
+        this.upcoming.push(...tracks.map((track) => item(track.title, undefined, track)));
         if (this.shuffle) this.mix(1); // the first one is the song that was picked
         this.advance();
     }
@@ -93,8 +131,7 @@ export class Queue {
         const cur = this.current;
         if (cur) {
             // a fresh item: the old one's job may still be in flight
-            const again: QueueItem = { label: cur.label, link: cur.link, track: cur.track, state: "queued" };
-            if (cur.track) Object.assign(again, { state: "ready", job: Promise.resolve() });
+            const again = item(cur.label, cur.link, cur.track);
             if (this.repeat === "all") this.upcoming.push(again);
             else if (this.repeat === "one" && !skipped) this.upcoming.unshift(again);
         }
@@ -142,6 +179,7 @@ export class Queue {
                 await item.job;
                 item.track ??= this.player.currentTrack;
                 item.state = "ready";
+                this.onChange(); // the track is known now
             }
             if (gen === this.gen) this.failures = 0;
         } catch (e) {
