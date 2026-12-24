@@ -22,4 +22,16 @@ delete process.env.MPV_BIN;
     assert.ok(!mpvArgs("sock", song, { volume: 50 }).includes("--audio-fallback-to-null=yes"));
     process.env.MPV_AUDIO_FALLBACK = "1";
     assert.ok(mpvArgs("sock", song, { volume: 50 }).includes("--audio-fallback-to-null=yes"));
+
+    // every yt-dlp cache write must stay under dataDir (fake binary echoes its arguments)
+    if (process.platform !== "win32") {
+        const fs = await import("fs");
+        const os = await import("os");
+        const fake = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sb-paths-")), "yt-dlp");
+        fs.writeFileSync(fake, '#!/bin/sh\necho "$*" >&2\nexit 1\n', { mode: 0o755 });
+        process.env.YTDLP_BIN = fake;
+        const { SoundCloudSource } = await import("../sources/soundcloud");
+        await assert.rejects(new SoundCloudSource().search("x"), (e: Error) => e.message.includes(`--cache-dir ${path.join(dataDir, "temp", "yt-dlp")}`));
+        fs.rmSync(path.dirname(fake), { recursive: true });
+    }
 })().catch((e) => { console.error(e); process.exit(1); });
