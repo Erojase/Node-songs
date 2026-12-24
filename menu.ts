@@ -3,18 +3,16 @@ import { KEYS } from "./keys";
 import { Player, PlayerState } from "./player";
 import { Playlist } from "./playlist";
 import { Queue } from "./queue";
-import { LyricsCandidate, LyricsClient, LyricLine, activeLyricIndex, parseLrc, trackKey } from "./lyrics";
 import type { Track } from "./fetcher";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
-import { Settings } from "./settings";
+import type { Settings } from "./settings";
+import { LyricsScreen } from "./screens/lyrics";
+import { Help, Screen, SEEK, ScreenContext } from "./screens/screen";
+import { SettingsScreen } from "./screens/settings";
 import { searchYoutube } from "./sources";
-
-type Help = [string, string][];
-interface Screen { crumb: string; body: () => string[]; help: () => Help }
 
 const STATE_GLYPH = { queued: "·", preparing: "downloading…", ready: "✓ ready", failed: "✗ failed" } as const;
 
-const SEEK = 5;
 const VOL_STEP = 5;
 const ALT_ON = "\x1b[?1049h\x1b[?25l";
 const ALT_OFF = "\x1b[?25h\x1b[?1049l";
@@ -28,31 +26,34 @@ export class Menu {
     private ticker: NodeJS.Timeout | undefined;
     private active = false;
     private readonly queue: Queue;
-    private readonly lyricsClient = new LyricsClient();
-    private lyricsActive = false;
-    private lyricsGeneration = 0;
-    private lyricsTrackKey = "";
-    private lyricsLoading = false;
-    private lyricsError: string | undefined;
-    private lyricsAbort: AbortController | undefined;
-    private lyricsCandidates: LyricsCandidate[] = [];
-    private chosenLyrics: LyricsCandidate | undefined;
-    private lyricLines: LyricLine[] = [];
-    private candidateCursor = 0;
+    private readonly lyrics: LyricsScreen;
+    private readonly settingsScreen: SettingsScreen;
 
     private readonly options: [string, string, () => Promise<void>][] = [
         ["Play Song", "search YouTube, pick a result, play it", () => this.playSong()],
-        ["Lyrics", "show synced lyrics for the current song", () => this.showLyrics()],
+        ["Lyrics", "show synced lyrics for the current song", () => this.lyrics.run()],
         ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
         ["Playlists", "list, create, play, add songs", () => this.showPlaylistMenu()],
         ["Offline", "play downloaded songs, no internet needed", () => this.playOffline()],
-        ["Settings", "cache cap, TTL, and playback options", () => this.showSettings()],
+        ["Settings", "cache cap, TTL, and playback options", () => this.settingsScreen.run()],
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, private playlist: Playlist, private input: Input, private readonly settings: Settings) {
+    constructor(private player: Player, private playlist: Playlist, private input: Input, settings: Settings) {
         this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"));
+        const ctx: ScreenContext = {
+            theme: this.theme,
+            player,
+            show: (screen) => this.show(screen),
+            paint: () => this.paint(),
+            key: () => this.key(),
+            seek: (delta) => this.seek(delta),
+            prompt: (label) => this.prompt(label),
+            setToast: (text, kind) => this.setToast(text, kind),
+        };
+        this.lyrics = new LyricsScreen(ctx);
+        this.settingsScreen = new SettingsScreen(ctx, settings);
     }
 
     private get nowPlaying(): string {
@@ -67,7 +68,7 @@ export class Menu {
 
     /** Repaint the current screen (player state changed, background error, ...). */
     public refresh() {
-        if (this.lyricsActive) this.refreshLyricsForTrack();
+        this.lyrics.refresh();
         this.paint();
     }
 
@@ -89,7 +90,7 @@ export class Menu {
                     },
                 });
                 const { name, ch } = await this.key();
-                if (ch === "l") { await this.showLyrics(); continue; }
+                if (ch === "l") { await this.lyrics.run(); continue; }
                 switch (name) {
                     case KEYS.UP:
                         cursor = (cursor - 1 + this.options.length) % this.options.length;
@@ -227,126 +228,6 @@ export class Menu {
             else if (k.ch === "q") this.quit();
             else return k;
             this.paint();
-        }
-    }
-
-    private refreshLyricsForTrack(force = false): void {
-        const track = this.player.currentTrack;
-        const key = trackKey(track);
-        if (!force && key === this.lyricsTrackKey) return;
-        this.lyricsTrackKey = key;
-        const generation = ++this.lyricsGeneration;
-        this.lyricsAbort?.abort();
-        this.lyricsLoading = !!track;
-        this.lyricsError = track ? undefined : "No resolved track details are available yet.";
-        this.lyricsCandidates = [];
-        this.chosenLyrics = undefined;
-        this.lyricLines = [];
-        this.candidateCursor = 0;
-        this.paint();
-        if (!track) return;
-
-        const controller = new AbortController();
-        this.lyricsAbort = controller;
-        void this.lyricsClient.lookup(track, controller.signal, force).then(candidates => {
-            if (!this.lyricsActive || generation !== this.lyricsGeneration || key !== trackKey(this.player.currentTrack)) return;
-            this.lyricsLoading = false;
-            this.lyricsCandidates = candidates;
-            const first = candidates[0];
-            const gap = first ? first.score - (candidates[1]?.score ?? 0) : 0;
-            if (first && first.score >= 0.82 && (candidates.length === 1 || gap >= 0.12)) this.chooseLyrics(first);
-            else if (!candidates.length) this.lyricsError = "No matching lyrics found.";
-            this.paint();
-        }).catch(error => {
-            if (!this.lyricsActive || generation !== this.lyricsGeneration || key !== trackKey(this.player.currentTrack)) return;
-            this.lyricsLoading = false;
-            this.lyricsError = error instanceof Error ? error.message : String(error);
-            this.paint();
-        });
-    }
-
-    private chooseLyrics(candidate: LyricsCandidate): void {
-        this.chosenLyrics = candidate;
-        this.lyricLines = candidate.record.syncedLyrics ? parseLrc(candidate.record.syncedLyrics) : [];
-        this.lyricsError = undefined;
-    }
-
-    private lyricsBody(): string[] {
-        const t = this.theme;
-        const track = this.player.currentTrack;
-        const header = [
-            "  " + t.bold(truncate(track?.title ?? "Lyrics", 70)),
-            ...(track?.artist ? ["  " + t.dim(track.artist)] : []),
-            "",
-        ];
-        if (this.lyricsLoading) return [...header, "  " + t.accent(spinner(Date.now() / 100)) + " Looking up lyrics…"];
-        if (this.lyricsError) return [...header, "  " + t.dim(this.lyricsError), "", "  " + t.dim("Press r to retry.")];
-        if (!this.chosenLyrics) {
-            const visible = Math.max(1, bodyRows(process.stdout.rows || 24) - header.length - 2);
-            const options = this.lyricsCandidates.slice(0, visible);
-            return [...header, "  " + t.dim("Choose a match (title · artist · duration):"), "", ...options.map((candidate, i) => {
-                const r = candidate.record;
-                const label = r.trackName + " · " + r.artistName + (r.duration ? " · " + Math.round(r.duration) + "s" : "") +
-                    (r.syncedLyrics ? " · synced" : " · plain");
-                return i === this.candidateCursor
-                    ? "  " + t.accent("▸") + " " + t.accent(t.bold(truncate(label, (process.stdout.columns || 80) - 6)))
-                    : "    " + truncate(label, (process.stdout.columns || 80) - 6);
-            })];
-        }
-
-        const record = this.chosenLyrics.record;
-        const content = ["  " + t.dim("Lyrics via LRCLIB · " + (record.syncedLyrics ? "synced" : "unsynced")), ""];
-        if (record.instrumental) return [...header, ...content, "  " + t.dim("Instrumental")];
-        if (this.lyricLines.length) {
-            const maxLines = Math.max(1, bodyRows(process.stdout.rows || 24) - header.length - content.length);
-            const active = activeLyricIndex(this.lyricLines, this.player.position * 1000);
-            const focus = Math.max(0, active);
-            const start = Math.max(0, Math.min(focus - Math.floor(maxLines / 3), this.lyricLines.length - maxLines));
-            const visible = this.lyricLines.slice(start, start + maxLines);
-            return [...header, ...content, ...visible.map((line, i) => {
-                const current = start + i === active;
-                const text = truncate(line.text, Math.max(1, (process.stdout.columns || 80) - 6));
-                return current ? "  " + t.accent("▸") + " " + t.accent(t.bold(text)) : "    " + text;
-            })];
-        }
-        const plain = (record.plainLyrics ?? "").split(/\r?\n/).filter(Boolean);
-        if (!plain.length) return [...header, ...content, "  " + t.dim("No displayable lyrics for this track.")];
-        const count = Math.max(1, bodyRows(process.stdout.rows || 24) - header.length - content.length);
-        return [...header, ...content, ...plain.slice(0, count).map(line => "  " + truncate(line, (process.stdout.columns || 80) - 4))];
-    }
-
-    private async showLyrics(): Promise<void> {
-        this.lyricsActive = true;
-        this.lyricsTrackKey = "";
-        this.show({
-            crumb: "lyrics",
-            body: () => this.lyricsBody(),
-            help: () => {
-                const h: Help = [];
-                if (!this.chosenLyrics && this.lyricsCandidates.length) h.push(["↑↓", "choose match"], ["enter", "show"]);
-                else h.push(["←→", "seek"]);
-                h.push(["r", "retry"], ["esc", "back"], ["space", "play/pause"], ["q", "quit"]);
-                return h;
-            },
-        });
-        this.refreshLyricsForTrack(true);
-        try {
-            for (;;) {
-                const key = await this.key();
-                if (key.name === KEYS.ESCAPE || key.ch === "l") return;
-                if (key.name === KEYS.LEFT) this.seek(-SEEK);
-                else if (key.name === KEYS.RIGHT) this.seek(SEEK);
-                else if (key.ch === "r" || key.ch === "R") this.refreshLyricsForTrack(true);
-                else if (key.name === KEYS.UP && !this.chosenLyrics) this.candidateCursor = Math.max(0, this.candidateCursor - 1);
-                else if (key.name === KEYS.DOWN && !this.chosenLyrics) this.candidateCursor = Math.min(this.lyricsCandidates.length - 1, this.candidateCursor + 1);
-                else if (key.name === KEYS.ENTER && !this.chosenLyrics && this.lyricsCandidates[this.candidateCursor]) this.chooseLyrics(this.lyricsCandidates[this.candidateCursor]);
-                this.paint();
-            }
-        } finally {
-            this.lyricsActive = false;
-            this.lyricsGeneration++;
-            this.lyricsAbort?.abort();
-            this.lyricsAbort = undefined;
         }
     }
 
@@ -559,55 +440,5 @@ export class Menu {
         if (!song) return;
         const added = await this.playlist.AddSong(name, song.title, song.link);
         this.setToast(added ? `"${song.title}" added to ${name}` : `"${song.title}" is already in ${name}`);
-    }
-
-    private async showSettings(): Promise<void> {
-        type NumDef = { kind: 'number'; key: 'cacheSizeMb' | 'cacheAgeDays' | 'streamTtlHours'; label: string; unit: string; hint: string };
-        type BoolDef = { kind: 'boolean'; key: 'progressive'; label: string };
-        type Def = NumDef | BoolDef;
-        const defs: Def[] = [
-            { kind: 'number',  key: 'cacheSizeMb',    label: 'Audio cache cap',      unit: 'MB',    hint: '0 = unlimited' },
-            { kind: 'number',  key: 'cacheAgeDays',   label: 'Cache age limit',      unit: 'days',  hint: '0 = off'       },
-            { kind: 'number',  key: 'streamTtlHours', label: 'Stream URL TTL',       unit: 'hours', hint: ''              },
-            { kind: 'boolean', key: 'progressive',    label: 'Progressive playback'                                       },
-        ];
-        const t = this.theme;
-        let cursor = 0;
-        for (;;) {
-            this.show({
-                crumb: 'settings',
-                body: () => {
-                    const cols = process.stdout.columns || 80;
-                    const labelW = Math.max(...defs.map(d => d.label.length));
-                    return ['', ...defs.map((d, i) => {
-                        const valStr = d.kind === 'boolean'
-                            ? (this.settings.get(d.key) ? t.ok('on') : t.dim('off'))
-                            : `${this.settings.get(d.key)} ${t.dim(d.unit)}` + (d.hint ? `  ${t.dim(d.hint)}` : '');
-                        const row = `${d.label.padEnd(labelW)}  ${valStr}`;
-                        return i === cursor
-                            ? `  ${t.accent('▸')} ${t.accent(t.bold(truncate(row, cols - 6)))}`
-                            : `    ${truncate(row, cols - 6)}`;
-                    })];
-                },
-                help: () => [['↑↓', 'move'], ['enter', 'edit / toggle'], ['esc', 'back']],
-            });
-            const key = await this.key();
-            if (key.name === KEYS.ESCAPE) return;
-            if (key.name === KEYS.UP) cursor = Math.max(0, cursor - 1);
-            else if (key.name === KEYS.DOWN) cursor = Math.min(defs.length - 1, cursor + 1);
-            else if (key.name === KEYS.ENTER) {
-                const d = defs[cursor];
-                if (d.kind === 'boolean') {
-                    this.settings.set(d.key, !this.settings.get(d.key));
-                } else {
-                    const raw = await this.prompt(`${d.label} (${d.unit}, current: ${this.settings.get(d.key)})`);
-                    if (raw) {
-                        const n = parseInt(raw, 10);
-                        if (!isNaN(n) && n >= 0) this.settings.set(d.key, n);
-                        else this.setToast('Invalid: enter a whole number ≥ 0', 'error');
-                    }
-                }
-            }
-        }
     }
 }
