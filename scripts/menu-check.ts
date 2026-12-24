@@ -183,10 +183,16 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     await tick();
     assert.deepStrictEqual(playlists.GetSongs("kept")[1], { name: "Old Song", link: "u:Old Song" });
     let replayed = "";
-    (player as any).playPrepared = async (t: any) => { replayed = t.id; };
+    let finish = () => {};
+    (player as any).playPrepared = async (t: any, onFinish: () => void) => { replayed = t.id; finish = onFinish; };
     for (const k of ["return", "return"]) await press(k);
     await tick();
     assert.strictEqual(replayed, "audius-1", "play again");
+    // natural end with nothing queued: the player keeps its last track, the bar must not
+    player.currentTrack = { id: "audius-1", title: "Old Song" };
+    (menu as any).queue.clear(); // imported songs are still lined up
+    finish();
+    assert.ok(frame.includes("Nothing playing") && !frame.includes("loading"), "bar is idle after the last song");
     await press("escape");
     assert.strictEqual(selected(), "History", "esc leaves history");
     fs.rmSync(dir, { recursive: true });

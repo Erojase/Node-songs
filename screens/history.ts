@@ -1,20 +1,22 @@
-import type { History } from "../history";
+import type { Track } from "../fetcher";
 import type { Queue } from "../queue";
 import type { ScreenContext } from "./screen";
 import type { Pickers, PlaylistsScreen } from "./playlists";
 
+/** History and Most Played: a song list to play again from, or save to a playlist. */
 export class HistoryScreen {
 
-    constructor(private readonly ctx: ScreenContext, private readonly history: History,
+    constructor(private readonly ctx: ScreenContext, private readonly title: string,
+        private readonly songs: { list(): readonly (Track & { plays?: number })[] },
         private readonly queue: Queue, private readonly ui: Pickers, private readonly playlists: PlaylistsScreen) {}
 
     async run(): Promise<void> {
         let at: number | undefined = 0;
         for (;;) {
             // a snapshot: a song starting meanwhile must not move the rows under the cursor
-            const tracks = [...this.history.list()];
-            const rows = tracks.map((t) => `${t.title}${t.artist ? ` · ${t.artist}` : ""}`);
-            at = await this.ui.select("History", rows, undefined, "choose", at);
+            const tracks = [...this.songs.list()];
+            const rows = tracks.map((t) => `${t.title}${t.artist ? ` · ${t.artist}` : ""}${t.plays ? ` · ${t.plays} play${t.plays > 1 ? "s" : ""}` : ""}`);
+            at = await this.ui.select(this.title, rows, undefined, "choose", at);
             if (at === undefined) return;
             const track = tracks[at];
             const action = await this.ui.select(track.title, ["Play again", "Add to playlist"]);
