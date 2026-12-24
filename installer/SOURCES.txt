@@ -1,0 +1,17 @@
+Source code of the bundled GPL programs, at the exact versions shipped.
+
+ffmpeg 9.1 (engine\resources\ffmpeg.exe, "essentials" build by gyan.dev)
+  Source:  https://github.com/FFmpeg/FFmpeg/tree/n9.1
+  Archive: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+  Build:   https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+
+mpv 0.42.0 (engine\resources\mpv)
+  Source:  https://github.com/mpv-player/mpv/tree/v0.42.0
+  Archive: https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz
+  Build:   https://github.com/mpv-player/mpv/releases/tag/v0.42.0
+
+Font embedded in soundbound.exe, under the SIL Open Font License (BricolageGrotesque-OFL.txt).
+
+Bricolage Grotesque, unmodified: ofl/bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf
+  Source:  https://github.com/google/fonts/tree/f2b2c93db528b83e98aba39a5d17ca0decd5ca63/ofl/bricolagegrotesque
+  SHA-256: 413e7357809ddd12fd80a96a8a396de0e401638d4acd3cb3e37532f0472ac682

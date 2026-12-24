@@ -6,6 +6,7 @@ import path from 'path';
 import { PassThrough } from 'stream';
 import { ProgressiveFile, Track } from '../fetcher';
 import { FetcherLike, Player, PlayerState } from '../player';
+import { killAll, pids } from './procs';
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'progressive-player-check-'));
@@ -17,10 +18,7 @@ function makeAudio(): string {
     return file;
 }
 
-function alive(file: string): boolean {
-    try { execFileSync('pgrep', ['-f', file], { stdio: 'ignore' }); return true; }
-    catch { return false; }
-}
+const alive = (pattern: string | RegExp) => pids(pattern).length > 0;
 
 async function until(check: () => boolean, message: string, tries = 160): Promise<void> {
     for (let i = 0; i < tries && !check(); i++) await sleep(50);
@@ -29,7 +27,7 @@ async function until(check: () => boolean, message: string, tries = 160): Promis
 
 // a paused player keeps its process, so each case removes its own
 async function kill(file: string) {
-    try { execFileSync('pkill', ['-9', '-f', file]); } catch { /* none left */ }
+    killAll(file);
     await until(() => !alive(file), `${file} should be gone`);
 }
 
@@ -106,7 +104,7 @@ async function main() {
             let finished = 0;
             p.volume = 0;
             await p.playQuery({ keyword: 'broken pipe' }, () => finished++);
-            const pipe = `input-ipc-server=.*sb-${process.pid}-`;
+            const pipe = new RegExp(`input-ipc-server=.*sb-${process.pid}-`);
             await until(() => alive(pipe), 'pipe playback starts');
             f.breakPipe();
             await until(() => !alive(pipe), 'broken pipe kills mpv');
@@ -129,7 +127,7 @@ async function main() {
             f.feed(audio);
             await until(() => p.position > 0.2, 'pipe sounds');
             f.complete(audio);
-            const pipe = `sb-${process.pid}-.* -$`;
+            const pipe = new RegExp(`sb-${process.pid}-.* -$`);
             await until(() => alive(pipe) && alive(audio), 'pipe and local file overlap');
             await until(() => !alive(pipe), 'pipe is replaced');
             assert.ok(alive(audio) && p.position > 1, `local file plays on, at ${p.position}`);
@@ -139,7 +137,7 @@ async function main() {
     } finally {
         if (previous === undefined) delete process.env.SOUNDBOUND_PROGRESSIVE;
         else process.env.SOUNDBOUND_PROGRESSIVE = previous;
-        fs.rmSync(tmp, { recursive: true, force: true });
+        fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
     console.log('progressive-player-check OK');
 }

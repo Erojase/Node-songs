@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import type { Track } from "./fetcher";
 import { savable } from "./history";
-import { appDir } from "./paths";
+import { dataDir } from "./paths";
 
 export type Played = Track & { plays: number; lastPlayed: number };
 
@@ -11,7 +11,7 @@ export class Plays {
     private tracks: Played[] = [];
     private current?: { track: Track; heard: number; position: number; counted: boolean };
 
-    constructor(private readonly file: string = path.join(appDir, "plays.json")) {
+    constructor(private readonly file: string = path.join(dataDir, "plays.json")) {
         try {
             const data: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
             if (Array.isArray(data)) this.tracks = data.filter((t) => typeof t?.id === "string" && typeof t.title === "string" && typeof t.plays === "number");

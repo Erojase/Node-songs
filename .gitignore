@@ -140,3 +140,9 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+
+# Rust GUI
+gui/target
+
+# GUI engine bundle
+dist-engine

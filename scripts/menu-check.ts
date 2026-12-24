@@ -70,14 +70,15 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     await tick();
     assert.deepStrictEqual(playlists.GetSongs("links"), [{ name: "Linked [2J song", link: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }]);
 
-    const fake = path.join(dir, "fake-yt-dlp");
+    const fake = path.join(dir, "fake-yt-dlp.js");
     const entries = [
         { id: "aaaaaaaaaaa", title: "One\u001b" },
         { id: "bbbbbbbbbbb", title: "[Private video]" },
         { id: "../../etc", title: "bad id" },
         { id: "ccccccccccc", title: "Two" },
     ];
-    fs.writeFileSync(fake, `#!/bin/sh\ncat <<'END'\n${entries.map((e) => JSON.stringify(e)).join("\n")}\nnot json\nnull\nEND\n`, { mode: 0o755 });
+    const output = [...entries.map((e) => JSON.stringify(e)), "not json", "null", ""].join("\n");
+    fs.writeFileSync(fake, `process.stdout.write(${JSON.stringify(output)});\n`);
     process.env.YTDLP_BIN = fake;
     answer = "https://www.youtube.com/playlist?list=PL123";
     await open("Import Song List");

@@ -220,7 +220,7 @@ export class Menu {
         };
     }
 
-    private setToast(text?: string, kind: "info" | "error" = "info") {
+    public setToast(text?: string, kind: "info" | "error" = "info") {
         if (this.toastTimer) clearTimeout(this.toastTimer);
         this.toast = text ? { text, kind } : undefined;
         if (text) {

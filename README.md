@@ -12,6 +12,14 @@ npm start
 
 The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv is native; set `MPV_BIN` to use another mpv binary.
 
+## Windows (64-bit, 10 or later)
+
+Run `Soundbound-Setup.exe`, the artifact of the `windows` GitHub Actions workflow. The installer is not signed, so SmartScreen warns first: choose **More info**, then **Run anyway**. It installs for the current user, without admin rights, into `%LOCALAPPDATA%\Programs\Soundbound`, and adds Start menu and desktop shortcuts. Licences of the bundled programs are in its `licenses` folder, with links to the source code of the GPL ones: [ffmpeg 9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1) and [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0).
+
+Playlists, settings, downloaded songs and covers (YouTube thumbnails, at most 1,000) are kept in `%LOCALAPPDATA%\Soundbound`; uninstalling leaves them. The Windows app has no song history. Its **Lyrics** button shows the best LRCLIB match, without the list of matches of the terminal app. If something goes wrong, `engine.log` in that folder has the technical details.
+
+To develop: run `utils/resourceProvision.ps1`, `npm ci` and `npm run build:engine`, then in `gui/` run `cargo run` with `SOUNDBOUND_ENGINE_DIR` set to `..\dist-engine` (it needs `node` on `PATH`, and `resources/` copied into `dist-engine/`).
+
 ## Queue
 
 - **Play Song**, **Add to Queue** and **Add Song** list up to 10 YouTube results. Nothing downloads until you choose one.

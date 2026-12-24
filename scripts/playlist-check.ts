@@ -30,6 +30,30 @@ import type { Player } from "../player";
     }
     assert.deepStrictEqual(snapshot(), before);
 
+    for (const bad of ["a.b", "a:b", "\u0301a", "\u{1F3B5}", "x".repeat(65)]) assert.throws(() => p.CreatePlaylist(bad), /Invalid playlist name/);
+
+    // accents work, and both ways of storing them are the same playlist
+    const nfc = "Canci\u00f3n espa\u00f1ola", nfd = nfc.normalize("NFD");
+    assert.strictEqual(p.CreatePlaylist(nfd), true);
+    assert.strictEqual(p.CreatePlaylist(nfc), false);
+    assert.ok(p.ListPlaylists().some((n) => n === nfc));
+    fs.renameSync(path.join(dir, nfc + ".json"), path.join(dir, nfd + ".json")); // as copied from an old Mac disk
+    assert.strictEqual(await p.AddSong(nfc, "s"), true);
+    assert.strictEqual(p.GetSongs(nfd).length, 1);
+    assert.strictEqual(fs.readdirSync(dir).filter((f) => f.normalize("NFC") === nfc + ".json").length, 1);
+    assert.strictEqual(p.DeletePlaylist(nfc), true);
+    for (const ok of ["\u6b4c\u66f2", "\u041c\u0443\u0437\u044b\u043a\u0430"]) {
+        assert.strictEqual(p.CreatePlaylist(ok), true);
+        assert.strictEqual(p.DeletePlaylist(ok), true);
+    }
+
+    // Windows device names cannot be created, but one from before still opens
+    for (const bad of ["CON", "nul", "com1"]) assert.throws(() => p.CreatePlaylist(bad), /Windows reserves/);
+    fs.writeFileSync(path.join(dir, "aux.json"), JSON.stringify({ name: "aux", songs: [] }));
+    assert.strictEqual(await p.AddSong("aux", "s"), true);
+    assert.throws(() => p.RenamePlaylist("aux", "prn"), /Windows reserves/);
+    assert.strictEqual(p.DeletePlaylist("aux"), true);
+
     fs.writeFileSync(path.join(dir, "bad.json"), "{nope");
     await assert.rejects(p.AddSong("bad", "s"), /Playlist "bad" is corrupt/);
 

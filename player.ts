@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { finished } from 'stream';
 import { Crossfade, crossfade } from './crossfade';
-import { appDir } from './paths';
+import { appDir, dataDir } from './paths';
 import { Fetcher, ProgressiveFile, Track } from './fetcher';
 import { log } from './log';
 import { Mpv } from './mpv';
@@ -41,13 +41,14 @@ export interface FetcherLike {
 }
 
 // Preview playback in progress; the full file is swapped in when ready (see playQuery).
-interface Pending { failed: boolean }
+interface Pending { title: string; error?: unknown }
 interface Streaming { track: Track; file: ProgressiveFile; naturalEnd: boolean; recovering: boolean }
 
 export class Player {
-    private readonly dir = path.join(appDir, 'temp');
+    private readonly dir = path.join(dataDir, 'temp');
     private readonly ytUrlPrefix = 'https://www.youtube.com/watch?v=';
     private readonly onChange: () => void;
+    private readonly onError: (message: string) => void;
     private readonly fetcher: FetcherLike;
     private readonly previewDelayMs: number;
     private readonly settings: Settings;
@@ -132,8 +133,9 @@ export class Player {
         this.onChange();
     }
 
-    constructor(opts?: { onChange?: () => void; fetcher?: FetcherLike; previewDelayMs?: number; settings?: Settings }) {
+    constructor(opts?: { onChange?: () => void; onError?: (message: string) => void; fetcher?: FetcherLike; previewDelayMs?: number; settings?: Settings }) {
         this.onChange = opts?.onChange ?? (() => {});
+        this.onError = opts?.onError ?? (() => {});
         this.fetcher = opts?.fetcher ?? new Fetcher();
         this.previewDelayMs = opts?.previewDelayMs ?? 0;
         this.settings = opts?.settings ?? new Settings();
@@ -184,7 +186,6 @@ export class Player {
      */
     public async playQuery(item: { keyword?: string; id?: string }, onFinish: () => void): Promise<void> {
         const req = ++this.reqId;
-        if (this.pv) { this.finishCallback = () => {}; this.pv = undefined; this.waiting = false; } // old preview is replaced
         const q = item.id ? this.ytUrlPrefix + item.id : item.keyword ?? '';
         let track: Track | undefined;
         type Value = { track: Track; file: string } | { track: Track; progressive: ProgressiveFile };
@@ -219,10 +220,10 @@ export class Player {
             return startFull(res ?? await outcome);
         }
         log('play:preview_start', { q, file: pv.file.slice(-40), req });
-        const pending: Pending = { failed: false };
+        const pending: Pending = { title: pv.track.title };
         this.begin(pv.file, onFinish, (track as Track | undefined)?.durationSec);
         this.pv = pending;
-        void outcome.then(o => this.onFull(pending, req, o));
+        void outcome.then(o => this.onFull(pending, o));
     }
 
     private beginProgressive(track: Track, file: ProgressiveFile, onFinish: () => void): void {
@@ -261,12 +262,17 @@ export class Player {
             this.waiting = false;
             if (this.playerState === PlayerState.Playing) this.launch(at, false);
             else this.onChange(); // paused; resume() will launch the local file at basePos
-        }).catch(() => {
+        }).catch((e) => {
             if (this.streaming !== active) return;
             this.streaming = undefined;
             this.waiting = false;
+            this.cutShort(active.track.title, e);
             this.finishNatural();
         });
+    }
+
+    private cutShort(title: string, e: unknown): void {
+        this.onError(`Could not finish "${title}" (${e instanceof Error ? e.message : String(e)})`);
     }
 
     private finishNatural(): void {
@@ -286,11 +292,12 @@ export class Player {
         }
     }
 
-    // Full file settled while a preview is playing or waiting.
-    private onFull(pending: Pending, req: number, o: { v: { track: Track; file: string } | { track: Track; progressive: ProgressiveFile } } | { e: unknown }): void {
-        if (this.pv !== pending || req !== this.reqId) return;
+    // Full file settled while a preview is playing or waiting. A newer request that has not started yet does not
+    // matter: it may still fail, and then this song goes on.
+    private onFull(pending: Pending, o: { v: { track: Track; file: string } | { track: Track; progressive: ProgressiveFile } } | { e: unknown }): void {
+        if (this.pv !== pending) return;
         if ('e' in o) {
-            pending.failed = true; // let the clip finish, then finish once (see ended)
+            pending.error = o.e; // let the clip finish, then finish once (see ended)
             if (this.waiting) this.ended();
             return;
         }
@@ -298,8 +305,8 @@ export class Player {
             const track = o.v.track;
             // A preview owns playback; drain the pipe while the progressive downloader finishes the cache file.
             o.v.progressive.input.resume();
-            void o.v.progressive.complete.then(file => this.onFull(pending, req, { v: { track, file } }))
-                .catch(e => this.onFull(pending, req, { e }));
+            void o.v.progressive.complete.then(file => this.onFull(pending, { v: { track, file } }))
+                .catch(e => this.onFull(pending, { e }));
             return;
         }
         const t = this.waiting ? 0 : this.position; // preview ended before full file: restart from 0
@@ -342,7 +349,8 @@ export class Player {
             this.onChange();
             return;
         }
-        if (this.pv && !this.pv.failed) {
+        const cut = this.pv;
+        if (cut && cut.error === undefined) {
             this.basePos = Math.min(this.position, this.durationSec ?? Infinity);
             this.waiting = true;
             this.onChange();
@@ -352,6 +360,7 @@ export class Player {
         this.waiting = false;
         this.setState(PlayerState.Idle);
         log('play:finish', { pos: Math.round(this.basePos * 10) / 10 });
+        if (cut) this.cutShort(cut.title, cut.error);
         this.finishCallback();
     }
 

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { appDir } from './paths';
+import { dataDir } from './paths';
 
 export interface SettingsData {
     cacheSizeMb: number;      // audio file cap in MB; 0 = unlimited
@@ -20,7 +20,7 @@ const DEFAULTS: SettingsData = {
     radio: false,
 };
 
-const FILE = path.join(appDir, 'settings.json');
+const FILE = path.join(dataDir, 'settings.json');
 
 export class Settings {
     private data: SettingsData;

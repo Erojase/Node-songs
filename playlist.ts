@@ -1,6 +1,6 @@
 import path from "path";
 import fs from "fs";
-import { appDir } from "./paths";
+import { dataDir } from "./paths";
 import type { Player } from "./player";
 
 export interface IPlaylist{
@@ -14,9 +14,15 @@ export interface ISong{
 }
 
 export function safeName(name: string): string {
-    const n = typeof name === "string" ? name.trim() : "";
-    if (!/^[\w][\w \-]{0,63}$/.test(n)) throw new Error("Invalid playlist name");
+    const n = typeof name === "string" ? name.trim().normalize("NFC") : "";
+    if (!/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_ \-]{0,63}$/u.test(n)) throw new Error("Invalid playlist name");
     return n;
+}
+
+// Windows device names, reserved even with an extension. Only new names are checked: old playlists stay usable.
+function checkNewName(name: string): void {
+    const n = safeName(name);
+    if (/^(con|prn|aux|nul|(com|lpt)[1-9¹²³])$/i.test(n)) throw new Error(`Playlist "${n}" can't be created: Windows reserves that name`);
 }
 
 export function parseSongList(text: string): string[] {
@@ -31,14 +37,16 @@ export class Playlist {
 
     private player: Player;
 
-    constructor(player: Player, dir: string = path.join(appDir, "playlists")) {
+    constructor(player: Player, dir: string = path.join(dataDir, "playlists")) {
         this.dir = dir;
         fs.mkdirSync(this.dir, { recursive: true });
         this.player = player;
     }
 
     private file(name: string): string {
-        return path.join(this.dir, safeName(name) + ".json");
+        const file = safeName(name) + ".json";
+        // accents may be stored decomposed (a file copied from a Mac), which Windows sees as another name
+        return path.join(this.dir, fs.readdirSync(this.dir).find((f) => f.normalize("NFC") === file) ?? file);
     }
 
     private load(name: string): IPlaylist {
@@ -63,6 +71,7 @@ export class Playlist {
     public CreatePlaylist(name: string): boolean {
         const file = this.file(name);
         if (fs.existsSync(file)) return false;
+        checkNewName(name);
         const playlist: IPlaylist = { name: safeName(name), songs: [] };
         this.save(name, playlist);
         return true;
@@ -111,6 +120,7 @@ export class Playlist {
         const from = this.file(oldName);
         const to = this.file(next);
         if (!fs.existsSync(from) || fs.existsSync(to)) return false;
+        checkNewName(next);
         const list = this.load(oldName);
         list.name = safeName(next);
         this.save(next, list);

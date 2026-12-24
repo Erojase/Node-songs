@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { appDir } from './paths';
+import { dataDir } from './paths';
 
-const logFile = path.join(appDir, 'temp', 'playback.log');
+const logFile = path.join(dataDir, 'temp', 'playback.log');
 
 export function log(event: string, data?: Record<string, unknown>): void {
     const now = new Date();
@@ -11,5 +11,8 @@ export function log(event: string, data?: Record<string, unknown>): void {
     const pairs = data
         ? ' ' + Object.entries(data).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ')
         : '';
-    try { fs.appendFileSync(logFile, `${hms}.${ms} ${event}${pairs}\n`); } catch { /* best-effort */ }
+    try {
+        fs.mkdirSync(path.dirname(logFile), { recursive: true });
+        fs.appendFileSync(logFile, `${hms}.${ms} ${event}${pairs}\n`);
+    } catch { /* best-effort */ }
 }

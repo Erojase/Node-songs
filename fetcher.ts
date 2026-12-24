@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { appDir } from './paths';
+import { appDir, dataDir } from './paths';
 import { Resolver } from './resolver';
 import { defaultResolver } from './sources';
 import { UA } from './sources/http';
@@ -36,6 +36,9 @@ const resourcesDir = path.join(appDir, 'resources');
 
 export const normalizeQuery = (q: string): string => q.trim().toLowerCase().replace(/\s+/g, ' ');
 
+// Cleanup only: Windows refuses to delete a file another process has open, which must not fail a good download.
+const remove = (p: string) => { try { fs.rmSync(p, { recursive: true, force: true }); } catch { /* retried or evicted later */ } };
+
 const safeId = (s: string) => s.replace(/[^\w.-]/g, '_');
 
 function toTrack(hit: SourceHit, query: string): Track {
@@ -70,7 +73,7 @@ export class Fetcher {
     private readonly settings: Settings;
 
     constructor(opts: { cacheDir?: string; resolver?: Resolver; settings?: Settings } = {}) {
-        this.dir = opts.cacheDir ?? path.join(appDir, 'temp', 'audio');
+        this.dir = opts.cacheDir ?? path.join(dataDir, 'temp', 'audio');
         this.cacheFile = path.join(this.dir, 'search-cache.v4.json'); // v4: tracks retain artist metadata for lyrics matching
         this.resolver = opts.resolver ?? defaultResolver();
         this.settings = opts.settings ?? new Settings();
@@ -173,7 +176,7 @@ export class Fetcher {
                 .then(f => {
                     // the preview clip is dead weight once the full file exists (an open player keeps its handle)
                     const preview = this.cachedFile({ ...track, id: `preview-${track.id}` });
-                    if (preview) fs.rmSync(preview, { force: true });
+                    if (preview) remove(preview);
                     this.evictBySize();
                     return f;
                 })
@@ -260,7 +263,7 @@ export class Fetcher {
                     throw e;
                 } finally {
                     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } fd = undefined; }
-                    if (!finished) fs.rmSync(part, { force: true });
+                    if (!finished) remove(part);
                 }
             })();
             this.progressing.set(track.id, complete);
@@ -272,7 +275,7 @@ export class Fetcher {
             return { input, complete, cancel };
         } catch (e) {
             if (fd !== undefined) try { fs.closeSync(fd); } catch { /* already closed */ }
-            if (ownsPart) fs.rmSync(part, { force: true });
+            if (ownsPart) remove(part);
             input.destroy(e as Error);
             return undefined;
         }
@@ -315,8 +318,8 @@ export class Fetcher {
 
     private async downloadWithYtDlp(page: string, id: string): Promise<string> {
         const part = path.join(this.dir, `${id}.ytdlp.part`); // dir, not file: yt-dlp picks the extension
-        fs.rmSync(part, { recursive: true, force: true });
-        fs.mkdirSync(part);
+        remove(part);
+        fs.mkdirSync(part, { recursive: true });
         const t0 = Date.now();
         log('ytdlp:start', { id, page: page.slice(-80) });
         try {
@@ -337,7 +340,7 @@ export class Fetcher {
             log('ytdlp:fail', { id, err: String(e), ms: Date.now() - t0 });
             throw e;
         } finally {
-            fs.rmSync(part, { recursive: true, force: true });
+            remove(part);
         }
     }
 
@@ -381,7 +384,7 @@ export class Fetcher {
             return dest;
         } catch (e) {
             try { fs.closeSync(fd); } catch { /* already closed */ }
-            fs.rmSync(part, { force: true });
+            remove(part);
             log('stream:fail', { id, err: String(e), ms: Date.now() - t0 });
             throw e;
         }

@@ -1,0 +1,99 @@
+name: windows
+
+on:
+  push:
+    branches: [main, feat/windows-gui]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: ./utils/resourceProvision.ps1
+      - run: npm test
+        env:
+          MPV_AUDIO_FALLBACK: "1" # no sound card on the runner
+      - run: npm run build:engine
+      - name: Smoke-test the engine bundle
+        shell: bash
+        env:
+          MPV_BIN: ${{ github.workspace }}/resources/mpv/mpv.exe
+        run: echo '{"cmd":"playlists"}' | node dist-engine/engine.js | grep '"playlists"'
+      # gui/rust-toolchain.toml is only picked up from inside gui/
+      - run: rustup toolchain install
+        working-directory: gui
+      - run: cargo test
+        working-directory: gui
+      - run: cargo build --release
+        working-directory: gui
+      - name: Stage the installer files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          function Get-Pinned($url, $out, $sha256) {
+            Invoke-WebRequest -Uri $url -OutFile $out
+            $actual = (Get-FileHash -Algorithm SHA256 $out).Hash
+            if ($actual -ne $sha256) { throw "$out sha256 mismatch: got $actual, want $sha256" }
+          }
+          $stage = 'dist/stage'
+          New-Item -ItemType Directory -Force "$stage/engine", "$stage/licenses" | Out-Null
+          Copy-Item gui/target/release/soundbound-gui.exe "$stage/soundbound.exe"
+          Copy-Item dist-engine/engine.js "$stage/engine/"
+          Copy-Item -Recurse resources "$stage/engine/resources"
+          Get-Pinned 'https://nodejs.org/dist/v22.24.0/win-x64/node.exe' "$stage/engine/node.exe" 'f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825'
+
+          # mpv needs the VC++ runtime, which a clean PC lacks: ship it beside mpv.exe.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-Item "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" | Select-Object -Last 1
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item (Join-Path $crt $dll) "$stage/engine/resources/mpv/"
+          }
+
+          Copy-Item installer/SOURCES.txt "$stage/licenses/" # keep its versions in step with resourceProvision.ps1
+          Copy-Item gui/assets/fonts/OFL.txt "$stage/licenses/BricolageGrotesque-OFL.txt"
+          $raw = 'https://raw.githubusercontent.com'
+          Get-Pinned "$raw/mpv-player/mpv/v0.42.0/Copyright" "$stage/licenses/mpv-Copyright.txt" 'bfe9ee4cceabcb8ecbfadf208d04156f73d801e6a57369a5606bb8341e204a23'
+          Get-Pinned "$raw/mpv-player/mpv/v0.42.0/LICENSE.GPL" "$stage/licenses/mpv-LICENSE.GPL.txt" 'edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6'
+          Get-Pinned "$raw/mpv-player/mpv/v0.42.0/LICENSE.LGPL" "$stage/licenses/mpv-LICENSE.LGPL.txt" '72b672113d642cbb8ef5dcc76938db801983c56e50b1400ab930f1a64d6dc8d9'
+          Get-Pinned "$raw/FFmpeg/FFmpeg/n9.1/COPYING.GPLv3" "$stage/licenses/ffmpeg-COPYING.GPLv3.txt" '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'
+          Get-Pinned "$raw/yt-dlp/yt-dlp/2026.12.12/LICENSE" "$stage/licenses/yt-dlp-LICENSE.txt" '7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c'
+          Get-Pinned "$raw/nodejs/node/v22.24.0/LICENSE" "$stage/licenses/node-LICENSE.txt" 'c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4'
+      # No MPV_BIN: the engine must find everything beside itself. The data folder keeps test files out of the installer.
+      - name: Smoke-test the installed layout
+        shell: bash
+        env:
+          SOUNDBOUND_DATA_DIR: ${{ runner.temp }}/soundbound-smoke
+        run: echo '{"cmd":"playlists"}' | dist/stage/engine/node.exe dist/stage/engine/engine.js | grep '"playlists"'
+      - name: Check the app needs no VC++ runtime
+        shell: bash
+        run: "! grep -qai 'vcruntime140' dist/stage/soundbound.exe"
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup --version=6.7.1 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco failed: $LASTEXITCODE" }
+            $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe"
+          }
+          $exe = @($iscc)[-1].FullName
+          & $exe installer/soundbound.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Soundbound-Setup
+          path: dist/Soundbound-Setup.exe
+          if-no-files-found: error

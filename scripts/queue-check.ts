@@ -145,6 +145,36 @@ async function main() {
     await sleep(100);
     assert.deepStrictEqual(f.log.played, ["a", "d"]);
 
+    // the song that kept playing through failed searches stays current, and its end still moves the queue on
+    f = fake(5); errors = [];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.add("a");
+    await sleep(30);
+    q.playNow("bad1");
+    await sleep(30);
+    assert.strictEqual(q.current?.label, "a");
+    q.add("b"); // waits for "a" instead of cutting it off
+    await sleep(30);
+    assert.deepStrictEqual(f.log.played, ["a"]);
+    q.clear();
+    for (const label of ["bad3", "bad4", "c"]) q.add(label);
+    q.playNow("bad2");
+    await sleep(50);
+    assert.match(errors.at(-1)!, /stopped after 3 failures/);
+    assert.strictEqual(q.current?.label, "a");
+    q.add("d");
+    await sleep(30);
+    assert.strictEqual(q.upcoming.at(-1)!.state, "queued", "nothing is prepared while stopped");
+    f.end();
+    await sleep(30);
+    assert.deepStrictEqual(f.log.played, ["a", "c"]);
+    // it ends while the failing search is still running: nothing is left to show
+    q.clear();
+    q.playNow("bad5");
+    f.end();
+    await sleep(30);
+    assert.strictEqual(q.current, undefined);
+
     // a success in between resets the count
     f = fake(); errors = [];
     q = new Queue(f.player, () => { }, (m) => errors.push(m));
