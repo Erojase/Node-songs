@@ -121,6 +121,15 @@ async function main() {
     assert.ok(await sf.preview('slow song'), 'preview waits for a pending resolve');
     await resolving;
 
+    // expired cache entry: the preview resolves a fresh URL
+    const cacheFile = path.join(tmp, 'c4', 'search-cache.v4.json');
+    const stored = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    stored['slow song'].at = 0;
+    fs.writeFileSync(cacheFile, JSON.stringify(stored));
+    fs.readdirSync(path.join(tmp, 'c4')).filter(n => n.startsWith('preview-')).forEach(n => fs.rmSync(path.join(tmp, 'c4', n)));
+    const old = new Fetcher({ cacheDir: path.join(tmp, 'c4'), resolver: new Resolver({ full: [{ source: partialSrc, hedgeMs: 0 }] }) });
+    assert.ok(await old.preview('slow song'), 'expired entry still gets a preview');
+
     // offline list: full files only, titles from the search cache, id when unknown
     const off = path.join(tmp, 'offline');
     fs.mkdirSync(path.join(off, 'x.ytdlp.part'), { recursive: true });

@@ -115,11 +115,19 @@ export class Fetcher {
     async preview(keyword: string): Promise<{ track: Track; file: string } | undefined> {
         try {
             const resolved = await this.resolve(keyword).catch(() => undefined);
-            if (resolved?.partial && resolved.streamUrl) {
-                log('preview:partial', { q: keyword, id: resolved.id, source: resolved.source });
+            if (resolved?.partial) {
                 const id = `preview-${resolved.id}`; // never matches the full file's `<id>.` prefix in cachedFile
-                const file = this.cachedFile({ ...resolved, id }) ?? await this.fetchStream(resolved.streamUrl, resolved.streamHeaders, id, true);
-                return { track: resolved, file };
+                let file = this.cachedFile({ ...resolved, id });
+                let { streamUrl, streamHeaders } = resolved;
+                if (!file && !streamUrl) { // cache entry older than streamTtlHours: the URL was dropped
+                    const hit = await this.resolver.resolve(keyword);
+                    if (hit.partial && hit.id === resolved.id) ({ streamUrl, streamHeaders } = hit);
+                }
+                if (!file && streamUrl) file = await this.fetchStream(streamUrl, streamHeaders, id, true);
+                if (file) {
+                    log('preview:partial', { q: keyword, id: resolved.id, source: resolved.source });
+                    return { track: resolved, file };
+                }
             }
             log('preview:none', { q: keyword, reason: resolved ? 'not_partial' : 'resolve_failed' });
             return undefined;
