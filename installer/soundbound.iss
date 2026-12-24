@@ -6,6 +6,8 @@ AppVersion=1.0.0
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Soundbound
 DisableProgramGroupPage=yes
+; [InstallDelete] below removes {app}\engine, so the folder must not be user-chosen.
+DisableDirPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2

@@ -77,7 +77,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue
           if (-not $iscc) {
-            choco install innosetup -y --no-progress
+            choco install innosetup --version=6.7.1 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco failed: $LASTEXITCODE" }
             $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe"
           }
           $exe = @($iscc)[-1].FullName

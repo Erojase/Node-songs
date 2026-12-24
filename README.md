@@ -18,7 +18,7 @@ Run `Soundbound-Setup.exe`, the artifact of the `windows` GitHub Actions workflo
 
 Playlists and history are kept in `%LOCALAPPDATA%\Soundbound`; uninstalling leaves them.
 
-To develop: run `utils/resourceProvision.ps1`, `npm ci` and `npm run build:engine`, then in `gui/` run `cargo run` with `SOUNDBOUND_ENGINE_DIR` set to `dist-engine` (it needs `node` on `PATH`, and `resources/` copied into `dist-engine/`).
+To develop: run `utils/resourceProvision.ps1`, `npm ci` and `npm run build:engine`, then in `gui/` run `cargo run` with `SOUNDBOUND_ENGINE_DIR` set to `..\dist-engine` (it needs `node` on `PATH`, and `resources/` copied into `dist-engine/`).
 
 ## Queue
 
