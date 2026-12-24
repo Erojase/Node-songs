@@ -62,6 +62,7 @@ jobs:
           }
 
           Copy-Item installer/SOURCES.txt "$stage/licenses/" # keep its versions in step with resourceProvision.ps1
+          Copy-Item gui/assets/fonts/OFL.txt "$stage/licenses/BricolageGrotesque-OFL.txt"
           $raw = 'https://raw.githubusercontent.com'
           Get-Pinned "$raw/mpv-player/mpv/v0.42.0/Copyright" "$stage/licenses/mpv-Copyright.txt" 'bfe9ee4cceabcb8ecbfadf208d04156f73d801e6a57369a5606bb8341e204a23'
           Get-Pinned "$raw/mpv-player/mpv/v0.42.0/LICENSE.GPL" "$stage/licenses/mpv-LICENSE.GPL.txt" 'edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6'

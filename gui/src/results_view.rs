@@ -1,6 +1,7 @@
 //! The songs a search found: choose one to play it, or queue several.
 
 use crate::app::App;
+use crate::cover::thumb;
 use crate::model::{clean_title, format_time};
 use crate::protocol::{Command, SearchResult};
 use gpui_kit::component::{
@@ -12,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, assets::IconName, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, assets::IconName, div, prelude::FluentBuilder, relative,
 };
 
 impl App {
@@ -29,6 +30,19 @@ impl App {
             .flex_1()
             .min_h_0()
             .child(self.back_bar(heading, searching.is_some(), cx))
+            .when(searching.is_some(), |el| {
+                // The shape of the answer.
+                el.child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .px_6()
+                        .pt_1()
+                        .gap_1()
+                        .children((0..8).map(|row| loading_row(row, cx))),
+                )
+            })
             .when_some(results, |el, results| {
                 let songs = results.songs.iter().enumerate();
                 el.child(
@@ -37,8 +51,9 @@ impl App {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .px_4()
-                        .pb_2()
+                        .px_6()
+                        .pt_1() // room for the focus ring
+                        .pb_4()
                         .gap_1()
                         .children(songs.map(|(index, song)| self.result_row(index, song, cx))),
                 )
@@ -99,8 +114,9 @@ impl App {
                     .ghost()
                     .flex_1()
                     .min_w_0()
-                    .h(px(48.))
-                    .px_3()
+                    .h_12()
+                    .pl_1()
+                    .pr_3()
                     .accessibility_label(match &song.artist {
                         Some(artist) => format!("Play {title}, {artist}"),
                         None => format!("Play {title}"),
@@ -111,6 +127,7 @@ impl App {
                             .w_full()
                             .min_w_0()
                             .gap_3()
+                            .child(thumb(self.model.cover(Some(&song.link)), cx))
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -154,4 +171,36 @@ impl App {
             )
             .into_any_element()
     }
+}
+
+fn loading_row(row: usize, cx: &Context<App>) -> Div {
+    let theme = cx.theme();
+    let bar = |width: f32| {
+        div()
+            .h_2()
+            .rounded_sm()
+            .bg(theme.secondary_active)
+            .w(relative(width))
+    };
+    h_flex()
+        .flex_shrink_0()
+        .h_12()
+        .px_1()
+        .gap_3()
+        .rounded_md()
+        .bg(theme.secondary)
+        .child(
+            div()
+                .size_9()
+                .flex_shrink_0()
+                .rounded_sm()
+                .bg(theme.secondary_active),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .gap_2()
+                .child(bar([0.55, 0.4, 0.65][row % 3]))
+                .child(bar(0.2)),
+        )
 }

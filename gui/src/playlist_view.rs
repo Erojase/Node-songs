@@ -1,6 +1,7 @@
 //! The playlists sidebar: the list of playlists, or the songs of the open one.
 
 use crate::app::App;
+use crate::cover::{record, thumb};
 use crate::model::song_count;
 use crate::protocol::{Command, PlaylistView};
 use crate::queue_view::song_row;
@@ -13,26 +14,32 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, assets::IconName, div, prelude::FluentBuilder, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, assets::IconName, div,
+    prelude::FluentBuilder, px, retain_all,
 };
 
 impl App {
-    pub fn playlist_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn playlist_view(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self
             .open_playlist
             .as_ref()
             .and_then(|name| self.model.playlists.iter().find(|p| &p.name == name));
         v_flex()
-            .w(px(260.))
+            // Frees the decoded covers when another list shows.
+            .image_cache(retain_all(SharedString::from(match open {
+                Some(playlist) => format!("covers-of-{}", playlist.name),
+                None => "covers-of-playlists".to_string(),
+            })))
+            .map(|el| sidebar_width(el, window))
             .flex_shrink_0()
             .min_h_0()
-            .px_3()
-            .py_2()
-            .gap_2()
+            .px_2()
+            .py_3()
+            .gap_3()
             .border_r_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().secondary.opacity(0.4))
+            .bg(cx.theme().sidebar)
             .map(|el| match open {
                 Some(playlist) => el.children(self.playlist_songs(playlist, cx)),
                 None => el.children(self.playlist_list(cx)),
@@ -44,10 +51,12 @@ impl App {
         let playlists = &self.model.playlists;
         vec![
             div()
+                .px_2()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Playlists")
                 .into_any_element(),
             h_flex()
+                .px_2()
                 .gap_2()
                 .child(Input::new(&self.new_playlist).small().flex_1())
                 .child(
@@ -66,10 +75,11 @@ impl App {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .p_1() // room for the focus ring
                 .gap_1()
                 .when(playlists.is_empty(), |el| {
                     el.child(
-                        div().text_color(muted).child(
+                        div().px_1().text_color(muted).child(
                             "No playlists yet. Name one above to keep your favourite songs.",
                         ),
                     )
@@ -79,26 +89,35 @@ impl App {
                     Button::new(("playlist", index))
                         .ghost()
                         .w_full()
+                        .h_12()
+                        .px_1()
                         .flex_shrink_0()
                         .accessibility_label(format!("Open playlist {name}"))
                         .child(
                             h_flex()
                                 .w_full()
-                                .gap_2()
-                                .child(Icon::new(IconName::Music).text_color(muted))
-                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                .min_w_0()
+                                .gap_3()
+                                .child(thumb(self.model.playlist_cover(playlist), cx))
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child(song_count(playlist.songs.len())),
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_start()
+                                        .child(div().w_full().truncate().child(name.clone()))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(muted)
+                                                .child(song_count(playlist.songs.len())),
+                                        ),
                                 ),
                         )
                         .on_click(cx.listener(move |app, _, window, cx| {
                             // The name field goes away with the list; keep Space working.
                             app.focus.focus(window, cx);
                             app.open_playlist = Some(name.clone());
-                            cx.notify();
+                            app.send(Command::PlaylistCovers { name: name.clone() }, cx);
                         }))
                 }))
                 .into_any_element(),
@@ -150,6 +169,8 @@ impl App {
                 )
                 .into_any_element(),
             h_flex()
+                .flex_wrap()
+                .px_2()
                 .gap_2()
                 .child(
                     Button::new("play-playlist")
@@ -197,12 +218,23 @@ impl App {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .p_1() // room for the focus ring
                 .gap_1()
                 .when(playlist.songs.is_empty(), |el| {
                     el.child(
-                        div()
-                            .text_color(muted)
-                            .child("No songs yet. Play a song, then choose “Add current song”."),
+                        v_flex()
+                            .items_center()
+                            .py_6()
+                            .gap_4()
+                            .text_center()
+                            .child(record(cx).size_20())
+                            .child("Nothing in here yet")
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child("Play a song, then choose “Add current song”."),
+                            ),
                     )
                 })
                 .children(playlist.songs.iter().enumerate().map(|(index, song)| {
@@ -215,10 +247,20 @@ impl App {
                             let name = name.clone();
                             app.send(Command::PlaylistRemoveSong { name, index }, cx)
                         }));
-                    song_row(&song.name, None, remove, row_bg)
+                    let cover = thumb(self.model.cover(song.link.as_deref()), cx);
+                    song_row(cover, &song.name, None, remove, row_bg)
                 }))
                 .into_any_element(),
         ]
+    }
+}
+
+/// The brand above it has the same width, so the search field starts where the songs do.
+pub fn sidebar_width(el: Div, window: &Window) -> Div {
+    if window.viewport_size().width < px(800.) {
+        el.w_48()
+    } else {
+        el.w_64()
     }
 }
 

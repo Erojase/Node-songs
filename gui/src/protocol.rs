@@ -1,6 +1,7 @@
 //! JSON-lines protocol of the TypeScript engine (`engine-core.ts`).
 
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -44,6 +45,11 @@ pub enum Command {
     PlaylistPlay {
         name: String,
     },
+    /// Asks for the covers of all its songs.
+    #[serde(rename = "playlist.covers")]
+    PlaylistCovers {
+        name: String,
+    },
     #[serde(rename = "playlist.add")]
     PlaylistAdd {
         name: String,
@@ -64,6 +70,11 @@ pub enum Event {
     State(StateEvent),
     Playlists {
         playlists: Vec<PlaylistView>,
+    },
+    /// A local image for every song with that link.
+    Cover {
+        link: String,
+        path: PathBuf,
     },
     Lyrics(Lyrics),
     Results {
@@ -111,6 +122,7 @@ pub enum ItemState {
 pub struct ItemView {
     pub label: String,
     pub state: ItemState,
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -132,7 +144,6 @@ pub struct PlaylistView {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SongView {
     pub name: String,
-    #[allow(dead_code)] // sent by the engine, not shown
     pub link: Option<String>,
 }
 
@@ -219,6 +230,19 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn covers_round_trip() {
+        assert_eq!(
+            json(&Command::PlaylistCovers { name: "p".into() }),
+            r#"{"cmd":"playlist.covers","name":"p"}"#
+        );
+        let line = r#"{"event":"cover","link":"l","path":"C:\\covers\\a.jpg"}"#;
+        let e: Event = serde_json::from_str(line).unwrap();
+        assert!(
+            matches!(e, Event::Cover { link, path } if link == "l" && path.to_str() == Some(r"C:\covers\a.jpg"))
+        );
     }
 
     #[test]

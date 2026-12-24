@@ -4,18 +4,18 @@ use crate::app::App;
 use crate::model::format_time;
 use crate::protocol::{Command, Playback};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, Selectable,
     button::{Button, ButtonVariants},
     h_flex,
     slider::Slider,
 };
-use gpui_kit::{Context, IntoElement, ParentElement, Styled, assets::IconName, div, px};
+use gpui_kit::{Context, IntoElement, ParentElement, Styled, assets::IconName, div};
 
 impl App {
     pub fn player_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let panel = cx.theme().secondary.opacity(0.4);
+        let panel = cx.theme().status_bar;
         let loading = self.model.loading();
         let closed = self.model.closed;
         let state = self.model.state.as_ref();
@@ -44,7 +44,8 @@ impl App {
             .child(
                 Button::new("toggle")
                     .primary()
-                    .large()
+                    .size_10()
+                    .rounded_full()
                     .icon(Icon::new(if playing {
                         IconName::Pause
                     } else {
@@ -58,19 +59,14 @@ impl App {
             )
             .child(
                 Button::new("next")
-                    .large()
+                    .ghost()
                     .icon(Icon::new(IconName::SkipForward))
                     .tooltip("Next song")
                     .accessibility_label("Next song")
                     .disabled(closed || !has_next)
                     .on_click(cx.listener(|app, _, _, cx| app.send(Command::Next, cx))),
             )
-            .child(
-                h_flex()
-                    .w(px(44.))
-                    .justify_end()
-                    .child(format_time(position)),
-            )
+            .child(h_flex().w_11().justify_end().child(format_time(position)))
             .child(
                 div().flex_1().child(
                     Slider::new(&self.seek)
@@ -80,7 +76,7 @@ impl App {
             )
             .child(
                 div()
-                    .w(px(44.))
+                    .w_11()
                     .child(duration.map_or("--:--".to_string(), format_time)),
             )
             .child(
@@ -93,7 +89,7 @@ impl App {
             )
             .child(Icon::new(IconName::Volume2))
             .child(
-                div().w(px(110.)).child(
+                div().w_24().child(
                     Slider::new(&self.volume)
                         .accessibility_label("Volume")
                         .disabled(closed),

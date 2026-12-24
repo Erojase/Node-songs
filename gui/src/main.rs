@@ -3,6 +3,7 @@
 use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 mod app;
+mod cover;
 mod engine;
 mod lyrics_view;
 mod model;

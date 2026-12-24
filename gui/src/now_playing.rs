@@ -1,16 +1,18 @@
-//! The current song, large, above the queue.
+//! The current song: its sleeve and record beside the title, above the queue.
 
 use crate::app::App;
+use crate::cover::{open_width, sleeve, sleeve_size};
 use crate::model::clean_title;
 use crate::protocol::{ItemState, Playback};
+use crate::theme::display_font;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    Context, FontWeight, IntoElement, ParentElement, Styled, Window, assets::IconName, div,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, assets::IconName,
+    div, prelude::FluentBuilder, relative, rems,
 };
 
 impl App {
-    pub fn now_playing(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn now_playing(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, accent, danger) = (theme.muted_foreground, theme.primary, theme.danger);
         let closed = self.model.closed;
@@ -38,46 +40,69 @@ impl App {
             },
         });
 
-        let wide = window.viewport_size().width >= px(800.);
+        let size = sleeve_size(window.viewport_size());
+        let out = current.is_some() && self.model.can_toggle();
+        let cover = self.model.cover(current.and_then(|c| c.link.as_deref()));
+        // Alone in the window it is the invitation to start, so it is centred.
+        let alone = self.model.empty();
 
-        v_flex()
-            .flex_shrink_0()
-            // Then this is all there is, so it takes the whole centre.
-            .when(self.model.empty(), |el| {
-                el.flex_1().items_center().justify_center().text_center()
+        let title = div()
+            .font_family(display_font(cx))
+            .font_weight(FontWeight::BOLD)
+            .line_height(relative(1.15))
+            .map(|el| match f32::from(size) {
+                260.0.. => el.text_size(rems(2.5)),
+                200.0.. => el.text_3xl(),
+                _ => el.text_2xl(),
             })
-            .px_6()
-            .pt_4()
-            .pb_5()
-            .gap_1()
-            .child(
-                div()
-                    .map(|el| if wide { el.text_3xl() } else { el.text_2xl() })
-                    .line_height(relative(1.25))
-                    .font_weight(FontWeight::BOLD)
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .child(title),
-            )
+            .line_clamp(3)
+            .text_ellipsis()
+            .child(title);
+        let words = v_flex()
+            .min_w_0()
+            .gap_2()
+            .child(title)
             .when_some(subtitle, |el, text| {
                 // Hints wrap; an artist name stays on one line.
                 let line = div().text_color(muted).child(text);
                 el.child(if current.is_some() {
                     line.truncate()
                 } else {
-                    line
+                    line.max_w_96()
                 })
             })
             .when_some(status, |el, (icon, text, color)| {
                 el.child(
                     h_flex()
-                        .pt_2()
+                        .pt_1()
                         .gap_2()
                         .text_sm()
                         .text_color(color)
                         .child(Icon::new(icon).small())
                         .child(text),
                 )
-            })
+            });
+
+        let art = sleeve(cover, size, out, cx);
+        if alone {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px_6()
+                .gap_6()
+                .child(art)
+                .child(words.items_center().text_center())
+                .into_any_element()
+        } else {
+            h_flex()
+                .flex_shrink_0()
+                .px_6()
+                .py_6()
+                .gap_6()
+                .child(div().flex_shrink_0().w(open_width(size)).child(art))
+                .child(words.flex_1())
+                .into_any_element()
+        }
     }
 }

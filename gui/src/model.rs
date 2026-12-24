@@ -3,6 +3,9 @@
 use crate::protocol::{
     Command, Event, ItemState, LyricLine, Lyrics, Playback, PlaylistView, SearchResult, StateEvent,
 };
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 
 pub struct Results {
     pub query: String,
@@ -29,6 +32,8 @@ pub struct Model {
     pub results: Option<Results>,
     /// Set while the lyrics are open, even under a search.
     pub lyrics: Option<Lyrics>,
+    /// Images by song link, as they arrive.
+    covers: HashMap<String, Arc<Path>>,
 }
 
 impl Model {
@@ -64,6 +69,9 @@ impl Model {
                 self.playlists = playlists;
                 self.removing = false;
                 self.adding = false;
+            }
+            Event::Cover { link, path } => {
+                self.covers.insert(link, path.into());
             }
             Event::Lyrics(lyrics) => {
                 if let Lyrics::Failed { message } = &lyrics {
@@ -110,6 +118,15 @@ impl Model {
             }
         }
         false
+    }
+
+    pub fn cover(&self, link: Option<&str>) -> Option<&Arc<Path>> {
+        self.covers.get(link?)
+    }
+
+    /// The cover that stands for a playlist: that of its first song with a link.
+    pub fn playlist_cover(&self, playlist: &PlaylistView) -> Option<&Arc<Path>> {
+        self.cover(playlist.songs.iter().find_map(|s| s.link.as_deref()))
     }
 
     /// The search, or its results, take the main area.
@@ -791,6 +808,20 @@ mod tests {
         ] {
             assert!(lyrics_error(raw).contains(want), "{raw}");
         }
+    }
+
+    #[test]
+    fn covers_are_found_by_link() {
+        let mut m = Model::default();
+        m.apply(playlists(
+            r#"[{"name":"a","songs":[{"name":"x","link":null},{"name":"y","link":"l"}]},{"name":"b","songs":[]}]"#,
+        ));
+        assert!(m.playlist_cover(&m.playlists[0]).is_none());
+        m.apply(serde_json::from_str(r#"{"event":"cover","link":"l","path":"/c/l.jpg"}"#).unwrap());
+        assert_eq!(m.cover(Some("l")).unwrap().to_str(), Some("/c/l.jpg"));
+        assert!(m.cover(None).is_none() && m.cover(Some("m")).is_none());
+        assert!(m.playlist_cover(&m.playlists[0]).is_some());
+        assert!(m.playlist_cover(&m.playlists[1]).is_none());
     }
 
     #[test]

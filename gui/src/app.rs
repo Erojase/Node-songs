@@ -1,13 +1,16 @@
 //! The window: owns the engine and the model, and lays out the screens.
 
+use crate::cover::record;
 use crate::engine::Engine;
 use crate::model::{self, Model};
+use crate::playlist_view::sidebar_width;
 use crate::protocol::{Command, Event, Playback};
+use crate::theme::display_font;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable,
     alert::Alert,
-    button::{Button, ButtonVariants},
+    button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
     slider::{SliderEvent, SliderState},
@@ -16,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, Styled, Task, Window,
-    assets::IconName, div, prelude::FluentBuilder, px,
+    assets::IconName, div, prelude::FluentBuilder, px, retain_all,
 };
 use std::time::Duration;
 
@@ -301,7 +304,7 @@ impl Render for App {
         let closed = self.model.closed;
         let no_query = model::query(&self.search.read(cx).value()).is_none();
         let theme = cx.theme();
-        let (background, foreground, accent) = (theme.background, theme.foreground, theme.primary);
+        let (background, foreground) = (theme.background, theme.foreground);
         let popover = theme.popover;
         v_flex()
             .size_full()
@@ -311,31 +314,42 @@ impl Render for App {
             .text_color(foreground)
             .child(
                 h_flex()
-                    .p_4()
-                    .gap_2()
+                    .py_4()
+                    .pr_6()
                     .child(
                         h_flex()
+                            .map(|el| sidebar_width(el, window))
                             .flex_shrink_0()
-                            .pr_3()
+                            .px_4()
                             .gap_2()
-                            .text_lg()
+                            .text_xl()
+                            .font_family(display_font(cx))
                             .font_weight(FontWeight::BOLD)
-                            .child(Icon::new(IconName::Music).text_color(accent))
+                            .child(record(cx).size_7())
                             .child("Soundbound"),
                     )
                     .child(
-                        Input::new(&self.search)
-                            .large()
-                            .prefix(Icon::new(IconName::Search))
-                            .flex_1(),
-                    )
-                    .child(
-                        Button::new("search")
-                            .primary()
-                            .large()
-                            .label("Search")
-                            .disabled(closed || no_query)
-                            .on_click(cx.listener(|app, _, window, cx| app.submit(window, cx))),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .pl_6()
+                            .gap_2()
+                            .child(
+                                Input::new(&self.search)
+                                    .large()
+                                    .prefix(Icon::new(IconName::Search))
+                                    .flex_1(),
+                            )
+                            .child(
+                                Button::new("search")
+                                    .large()
+                                    .h_11()
+                                    .label("Search")
+                                    .disabled(closed || no_query)
+                                    .on_click(
+                                        cx.listener(|app, _, window, cx| app.submit(window, cx)),
+                                    ),
+                            ),
                     ),
             )
             .when(closed, |el| {
@@ -349,13 +363,21 @@ impl Render for App {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.playlist_view(cx))
+                    .child(self.playlist_view(window, cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
                             .relative()
+                            // Frees the decoded covers when the view changes.
+                            .image_cache(retain_all(if self.model.searching.is_some() {
+                                "covers-searching"
+                            } else if self.model.browsing() {
+                                "covers-results"
+                            } else {
+                                "covers-now"
+                            }))
                             .map(|el| {
                                 if self.model.browsing() {
                                     return el.child(self.results_view(cx));

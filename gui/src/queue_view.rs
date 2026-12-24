@@ -1,6 +1,7 @@
 //! The "Up next" list.
 
 use crate::app::App;
+use crate::cover::thumb;
 use crate::model::clean_title;
 use crate::protocol::{Command, ItemState};
 use gpui_kit::component::{
@@ -9,7 +10,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, assets::IconName, div, prelude::FluentBuilder,
 };
 
@@ -26,12 +27,11 @@ impl App {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px_4()
-            .pb_2()
+            .px_6()
+            .pb_4()
             .gap_1()
             .child(
                 div()
-                    .px_2()
                     .pb_1()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Up next"),
@@ -39,7 +39,6 @@ impl App {
             .when(upcoming.is_empty(), |el| {
                 el.child(
                     div()
-                        .px_2()
                         .text_color(muted)
                         .child("Nothing queued. Search for another song and choose + to add it."),
                 )
@@ -58,13 +57,15 @@ impl App {
                     .on_click(
                         cx.listener(move |app, _, _, cx| app.send(Command::Remove { index }, cx)),
                     );
-                song_row(&item.label, status, remove, row_bg)
+                let cover = thumb(self.model.cover(item.link.as_deref()), cx);
+                song_row(cover, &item.label, status, remove, row_bg)
             }))
     }
 }
 
 /// A song in the queue or in a playlist, with its remove button.
 pub fn song_row(
+    cover: Div,
     title: &str,
     status: Option<(&'static str, Hsla)>,
     remove: Button,
@@ -72,12 +73,11 @@ pub fn song_row(
 ) -> impl IntoElement {
     h_flex()
         .flex_shrink_0()
-        .gap_2()
-        .pl_3()
-        .pr_1()
-        .py_1()
+        .gap_3()
+        .p_1()
         .rounded_md()
         .bg(background)
+        .child(cover)
         .child(
             div()
                 .flex_1()
