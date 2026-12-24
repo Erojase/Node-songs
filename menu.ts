@@ -46,8 +46,8 @@ export class Menu {
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History()) {
-        this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"));
+    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History(), queueFile?: string) {
+        this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"), Math.random, queueFile);
         this.queue.onPlayed = (track) => history.add(track);
         const ctx: ScreenContext = {
             theme: this.theme,
@@ -68,6 +68,8 @@ export class Menu {
         };
         this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, pickers);
         this.historyScreen = new HistoryScreen(ctx, history, this.queue, pickers, this.playlists);
+        const restored = this.queue.upcoming.length;
+        if (restored) this.setToast(`Restored ${restored} song${restored > 1 ? "s" : ""} from last time: press n to play`);
     }
 
     private get nowPlaying(): string {
