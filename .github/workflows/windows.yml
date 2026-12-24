@@ -61,6 +61,7 @@ jobs:
             Copy-Item (Join-Path $crt $dll) "$stage/engine/resources/mpv/"
           }
 
+          Copy-Item installer/SOURCES.txt "$stage/licenses/" # keep its versions in step with resourceProvision.ps1
           $raw = 'https://raw.githubusercontent.com'
           Get-Pinned "$raw/mpv-player/mpv/v0.42.0/Copyright" "$stage/licenses/mpv-Copyright.txt" 'bfe9ee4cceabcb8ecbfadf208d04156f73d801e6a57369a5606bb8341e204a23'
           Get-Pinned "$raw/mpv-player/mpv/v0.42.0/LICENSE.GPL" "$stage/licenses/mpv-LICENSE.GPL.txt" 'edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6'
@@ -68,6 +69,12 @@ jobs:
           Get-Pinned "$raw/FFmpeg/FFmpeg/n9.1/COPYING.GPLv3" "$stage/licenses/ffmpeg-COPYING.GPLv3.txt" '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'
           Get-Pinned "$raw/yt-dlp/yt-dlp/2026.12.12/LICENSE" "$stage/licenses/yt-dlp-LICENSE.txt" '7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c'
           Get-Pinned "$raw/nodejs/node/v22.24.0/LICENSE" "$stage/licenses/node-LICENSE.txt" 'c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4'
+      # No MPV_BIN: the engine must find everything beside itself. The data folder keeps test files out of the installer.
+      - name: Smoke-test the installed layout
+        shell: bash
+        env:
+          SOUNDBOUND_DATA_DIR: ${{ runner.temp }}/soundbound-smoke
+        run: echo '{"cmd":"playlists"}' | dist/stage/engine/node.exe dist/stage/engine/engine.js | grep '"playlists"'
       - name: Check the app needs no VC++ runtime
         shell: bash
         run: "! grep -qai 'vcruntime140' dist/stage/soundbound.exe"
