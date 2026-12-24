@@ -8,6 +8,7 @@ export interface SettingsData {
     streamTtlHours: number;   // how long stream URLs in the search cache are trusted
     progressive: boolean;     // pipe playback while downloading
     volume: number;           // 0-100, restored on the next launch
+    radio: boolean;           // continue with related songs when the queue runs out
 }
 
 const DEFAULTS: SettingsData = {
@@ -16,6 +17,7 @@ const DEFAULTS: SettingsData = {
     streamTtlHours: 1,
     progressive: false,
     volume: 100,
+    radio: false,
 };
 
 const FILE = path.join(appDir, 'settings.json');

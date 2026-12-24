@@ -302,6 +302,51 @@ async function main() {
     }
     fs.rmSync(dir, { recursive: true, force: true });
 
+    // radio: one lookup when the queue runs out, without songs already heard
+    f = fake();
+    errors = [];
+    let on = false, lookups = 0;
+    const song = (id: string, name = id) => ({ name, link: `https://www.youtube.com/watch?v=${id}` });
+    let mix = async () => [song("seed"), song("old"), song("other", "Heard (Official Video)"), song("new1"), song("new1"), song("new2")];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.radio = { on: () => on, related: () => (lookups++, mix()), heard: () => [{ id: "old", title: "x" }, { id: "y", title: "heard" }] };
+    q.add("seed");
+    await sleep(50);
+    assert.strictEqual(q.next(), false, "off by default: nothing to skip to");
+    on = true;
+    f.end();
+    await sleep(100);
+    assert.strictEqual(lookups, 1);
+    assert.strictEqual(q.current?.label, "new1");
+    assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["new2"]);
+
+    // skipping the last song looks up once; the song stays until the result, even if pressed twice
+    q.clear();
+    mix = async () => { await sleep(30); return [song("new3")]; };
+    assert.strictEqual(q.next(), true);
+    q.next();
+    assert.strictEqual(q.current?.label, "new1");
+    await sleep(100);
+    assert.strictEqual(lookups, 2);
+    assert.strictEqual(q.current?.label, "new3");
+
+    // a song picked during the lookup wins over its result
+    f.end();
+    q.add("mine");
+    await sleep(100);
+    assert.strictEqual(q.current?.label, "mine");
+    assert.strictEqual(q.upcoming.length, 0);
+
+    // a failed lookup is reported once and not retried; also when the song ends during a skip's lookup
+    mix = async () => { await sleep(30); throw new Error("offline"); };
+    lookups = 0;
+    q.next();
+    f.end();
+    await sleep(100);
+    assert.strictEqual(lookups, 1);
+    assert.strictEqual(q.current, undefined);
+    assert.deepStrictEqual(errors, ["radio: offline"]);
+
     console.log("queue-check OK");
 }
 

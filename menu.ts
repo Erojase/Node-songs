@@ -7,6 +7,7 @@ import type { Track } from "./fetcher";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
 import type { Settings } from "./settings";
 import { History } from "./history";
+import { youtubeRelated } from "./sources/youtube-ytdlp";
 import { HistoryScreen } from "./screens/history";
 import { LyricsScreen } from "./screens/lyrics";
 import { Pickers, PlaylistsScreen } from "./screens/playlists";
@@ -50,6 +51,7 @@ export class Menu {
     constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History(), queueFile?: string) {
         this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"), Math.random, queueFile);
         this.queue.onPlayed = (track) => history.add(track);
+        this.queue.radio = { on: () => settings.get("radio"), related: youtubeRelated, heard: () => history.list() };
         const ctx: ScreenContext = {
             theme: this.theme,
             player,
@@ -101,7 +103,7 @@ export class Menu {
                         const h: Help = [["↑↓", "move"], ["enter", "select"]];
                         if (this.player.state !== PlayerState.Idle) h.push(["←→", "seek"]);
                         h.push(["space", "play/pause"]);
-                        if (this.queue.upcoming.length) h.push(["n", "next"]);
+                        if (this.queue.upcoming.length || (this.queue.current && this.settings.get("radio"))) h.push(["n", "next"]);
                         h.push(["l", "lyrics"], ["+/-", "volume"], ["q", "quit"]);
                         return h;
                     },
