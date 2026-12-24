@@ -90,6 +90,59 @@ async function main() {
     assert.strictEqual(errors.length, 1);
     assert.match(errors[0], /bad1: no results/);
 
+    // 3 start failures in a row stop the queue; the rest stays queued and next() resumes it
+    f = fake(); errors = [];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.add("bad1"); q.add("bad2"); q.add("bad3"); q.add("d"); q.add("e");
+    await sleep(200);
+    assert.strictEqual(q.current, undefined);
+    assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["d", "e"]);
+    assert.deepStrictEqual(f.log.played, []);
+    assert.strictEqual(errors.length, 3);
+    assert.match(errors[2], /stopped after 3 failures.*bad3: no results/);
+    assert.strictEqual(q.next(), true);
+    await sleep(100);
+    assert.deepStrictEqual(f.log.played, ["d"]);
+
+    // songs the look-ahead already failed on are retried after the stop, not failed from the cached error
+    f = fake(); errors = [];
+    let offline = false;
+    const online = f.player.prepare;
+    f.player.prepare = async (item) => {
+        if (offline) throw new Error("offline");
+        return online(item);
+    };
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.add("a");
+    await sleep(50);
+    offline = true;
+    for (const label of ["b", "c", "d", "e"]) q.add(label);
+    q.playNow("x"); // x, b, c fail; look-ahead had already failed on d too
+    await sleep(100);
+    assert.deepStrictEqual(q.upcoming.map((i) => i.state), ["queued", "queued"]);
+    offline = false;
+    q.next();
+    await sleep(100);
+    assert.deepStrictEqual(f.log.played, ["a", "d"]);
+
+    // a success in between resets the count
+    f = fake(); errors = [];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    for (const label of ["bad1", "bad2", "ok", "bad3", "bad4", "ok2"]) q.add(label);
+    await sleep(150);
+    f.end();
+    await sleep(150);
+    assert.deepStrictEqual(f.log.played, ["ok", "ok2"]);
+
+    // a queue drained by failures does not count against the next song added
+    f = fake(); errors = [];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.add("bad1"); q.add("bad2");
+    await sleep(100);
+    q.add("bad3"); q.add("ok");
+    await sleep(100);
+    assert.deepStrictEqual(f.log.played, ["ok"]);
+
     // playNow replaces the current song, keeps the rest; the replaced song's finish is ignored
     f = fake();
     q = new Queue(f.player, () => { }, () => { });

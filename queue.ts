@@ -15,6 +15,7 @@ export interface QueueItem {
 type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "currentTrack">;
 
 const LOOKAHEAD = 3; // songs prepared ahead of the current one (a long playlist is not downloaded in one go)
+const MAX_FAILURES = 3; // start failures in a row (no network) before the queue stops
 
 /** Live queue: upcoming songs download one at a time while the current one plays, then play back to back. */
 export class Queue {
@@ -23,6 +24,7 @@ export class Queue {
 
     private gen = 0; // bumped on every switch of the current song; stale async work compares against it
     private pumping = false;
+    private failures = 0; // consecutive start failures
 
     constructor(private player: PlayerLike, private onChange: () => void, private onError: (msg: string) => void) { }
 
@@ -44,6 +46,7 @@ export class Queue {
 
     /** Replace the queue with already-downloaded songs: they are never searched again, so this works offline. */
     public playCached(tracks: Track[]) {
+        this.failures = 0;
         this.upcoming.length = 0;
         this.upcoming.push(...tracks.map((track): QueueItem => ({ label: track.title, track, state: "ready", job: Promise.resolve() })));
         this.advance();
@@ -63,6 +66,7 @@ export class Queue {
     }
 
     public clear() {
+        this.failures = 0;
         this.upcoming.length = 0;
         this.onChange();
     }
@@ -72,7 +76,10 @@ export class Queue {
         const gen = ++this.gen;
         this.current = item;
         this.onChange();
-        if (!item) return;
+        if (!item) {
+            this.failures = 0;
+            return;
+        }
         this.start(item, gen);
         this.pump();
     }
@@ -94,12 +101,32 @@ export class Queue {
                 item.track ??= this.player.currentTrack;
                 item.state = "ready";
             }
+            if (gen === this.gen) this.failures = 0;
         } catch (e) {
             if (gen !== this.gen) return;
             item.state = "failed";
-            this.onError(`${item.label}: ${(e as Error).message}`);
-            this.advance();
+            const message = `${item.label}: ${(e as Error).message}`;
+            if (++this.failures >= MAX_FAILURES && this.upcoming.length) {
+                this.stop();
+                // the stop goes first: a long error may be cut off on screen
+                this.onError(`queue stopped after ${MAX_FAILURES} failures (n resumes). ${message}`);
+            } else {
+                this.onError(message);
+                this.advance();
+            }
         }
+    }
+
+    // Keeps the upcoming songs. The ones look-ahead already failed on are retried when the queue resumes.
+    private stop() {
+        this.failures = 0;
+        this.current = undefined;
+        for (const item of this.upcoming) {
+            if (item.state !== "failed") continue;
+            item.state = "queued";
+            item.job = item.error = undefined;
+        }
+        this.onChange();
     }
 
     // One shared job per item, so look-ahead and "reached the front" never download twice.
@@ -128,7 +155,8 @@ export class Queue {
         try {
             for (;;) {
                 await this.current?.job?.catch(() => { /* handled in start() */ });
-                const item = this.upcoming.slice(0, LOOKAHEAD).find((i) => i.state === "queued");
+                // nothing is prepared while the queue is stopped
+                const item = this.current && this.upcoming.slice(0, LOOKAHEAD).find((i) => i.state === "queued");
                 if (!item) break;
                 await this.prepare(item).catch(() => { /* surfaced when the item is reached */ });
             }

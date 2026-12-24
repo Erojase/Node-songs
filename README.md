@@ -19,6 +19,7 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv 
 - Queued songs are downloaded one at a time while the current one plays (the next 3 are prepared ahead), so the next song starts instantly.
 - **Queue** shows what is next and its download state; enter removes the selected song.
 - `n` skips to the next queued song. **Play Song** plays now and keeps the queue; **Play Playlist** replaces the queue with the playlist.
+- After 3 songs in a row fail to start (for example with no network), the queue stops and keeps the remaining songs; `n` resumes.
 - The queue lives in memory only; it is empty after a restart.
 - **Offline** lists the songs already downloaded and needs no internet. Enter plays from that song to the end of the list, replacing the queue. Lyrics still need a connection.
 
