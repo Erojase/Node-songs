@@ -91,6 +91,8 @@ export class Menu {
                 });
                 const { name, ch } = await this.key();
                 if (ch === "l") { await this.lyrics.run(); continue; }
+                if (ch === "r") { this.queue.cycleRepeat(); continue; }
+                if (ch === "s") { this.queue.toggleShuffle(); continue; }
                 switch (name) {
                     case KEYS.UP:
                         cursor = (cursor - 1 + this.options.length) % this.options.length;
@@ -207,6 +209,7 @@ export class Menu {
         const lines = this.options.map(([label, hint], i) => i === cursor
             ? `  ${t.accent("▸")} ${t.accent(t.bold(label.padEnd(labelW)))}  ${t.dim(hint)}`
             : `    ${label.padEnd(labelW)}  ${t.dim(hint)}`);
+        lines.push("", t.dim(`  r repeat: ${this.queue.repeat} · s shuffle: ${this.queue.shuffle ? "on" : "off"}`));
         const up = this.queue.upcoming;
         if (up.length) {
             const cols = process.stdout.columns || 80;
