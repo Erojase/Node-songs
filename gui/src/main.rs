@@ -1,42 +1,43 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-    AppContext, Context, IntoElement, Render, TaskExt, TitlebarOptions, Window, WindowOptions, div,
+    AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
-// Not used by the empty window yet.
-#[allow(dead_code)]
+mod app;
 mod engine;
-#[allow(dead_code)]
+mod model;
+mod player_bar;
+#[allow(dead_code)] // playlist commands are sent by the playlists sidebar
 mod protocol;
-
-struct Shell;
-
-impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
+mod queue_view;
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
+        .with_quit_mode(gpui_kit::QuitMode::Explicit) // the app quits after the engine stops
         .run(|cx| {
             gpui_kit::init(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+            Theme::change(ThemeMode::Dark, None, cx);
             let titlebar = TitlebarOptions {
                 title: Some("Soundbound".into()),
                 ..Default::default()
             };
             let options = WindowOptions {
                 titlebar: Some(titlebar),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(900.), px(640.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(640.), px(420.))),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Shell)).detach_and_log_err(cx);
+            let engine = engine::Engine::spawn(engine::engine_command());
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| app::App::new(engine, window, cx))
+            })
+            .detach_and_log_err(cx);
         });
 }

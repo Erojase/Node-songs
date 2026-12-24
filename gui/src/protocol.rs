@@ -52,14 +52,7 @@ pub enum Command {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
-    State {
-        playback: Playback,
-        current: Option<Current>,
-        position: f64,
-        duration: Option<f64>,
-        volume: f64,
-        upcoming: Vec<ItemView>,
-    },
+    State(StateEvent),
     Playlists {
         playlists: Vec<PlaylistView>,
     },
@@ -69,6 +62,16 @@ pub enum Event {
     /// Not sent by the engine: the client adds it when the engine's stdout ends.
     #[serde(skip)]
     Closed,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StateEvent {
+    pub playback: Playback,
+    pub current: Option<Current>,
+    pub position: f64,
+    pub duration: Option<f64>,
+    pub volume: f64,
+    pub upcoming: Vec<ItemView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -146,12 +149,12 @@ mod tests {
         let e: Event = serde_json::from_str(line).unwrap();
         assert!(matches!(
             e,
-            Event::State {
+            Event::State(StateEvent {
                 current: None,
                 duration: None,
                 playback: Playback::Idle,
                 ..
-            }
+            })
         ));
     }
 
@@ -160,7 +163,7 @@ mod tests {
         let line = r#"{"event":"state","playback":"playing","current":{"label":"l","state":"ready","title":"t","artist":null,"link":null},"position":1.5,"duration":200,"volume":50,"upcoming":[{"label":"n","state":"preparing"}]}"#;
         let e: Event = serde_json::from_str(line).unwrap();
         assert!(
-            matches!(e, Event::State { current: Some(c), .. } if c.title == "t" && c.state == ItemState::Ready)
+            matches!(e, Event::State(StateEvent { current: Some(c), .. }) if c.title == "t" && c.state == ItemState::Ready)
         );
         let line = r#"{"event":"playlists","playlists":[{"name":"p","songs":[{"name":"s","link":null}]}]}"#;
         let e: Event = serde_json::from_str(line).unwrap();
