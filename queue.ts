@@ -3,6 +3,8 @@ import type { Player } from "./player";
 
 export type ItemState = "queued" | "preparing" | "ready" | "failed";
 
+export type RepeatMode = "off" | "one" | "all";
+
 export interface QueueItem {
     label: string;
     link?: string; // saved watch URL (playlist songs); label is searched otherwise
@@ -15,20 +17,25 @@ export interface QueueItem {
 type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "currentTrack">;
 
 const LOOKAHEAD = 3; // songs prepared ahead of the current one (a long playlist is not downloaded in one go)
+const MAX_FAILURES = 3; // start failures in a row (no network) before the queue stops
 
 /** Live queue: upcoming songs download one at a time while the current one plays, then play back to back. */
 export class Queue {
     public current: QueueItem | undefined;
     public readonly upcoming: QueueItem[] = [];
+    public repeat: RepeatMode = "off";
+    public shuffle = false;
 
     private gen = 0; // bumped on every switch of the current song; stale async work compares against it
     private pumping = false;
+    private failures = 0; // consecutive start failures
 
-    constructor(private player: PlayerLike, private onChange: () => void, private onError: (msg: string) => void) { }
+    constructor(private player: PlayerLike, private onChange: () => void, private onError: (msg: string) => void, private rng: () => number = Math.random) { }
 
     /** Line a song up. Starts right away when nothing is playing. */
     public add(label: string, link?: string) {
-        this.upcoming.push({ label, link, state: "queued" });
+        const at = this.shuffle ? Math.floor(this.rng() * (this.upcoming.length + 1)) : this.upcoming.length;
+        this.upcoming.splice(at, 0, { label, link, state: "queued" });
         if (!this.current) this.advance();
         else {
             this.pump();
@@ -42,11 +49,56 @@ export class Queue {
         this.advance();
     }
 
+    /** Replace the queue with already-downloaded songs: they are never searched again, so this works offline. */
+    public playCached(tracks: Track[]) {
+        this.failures = 0;
+        this.upcoming.length = 0;
+        this.upcoming.push(...tracks.map((track): QueueItem => ({ label: track.title, track, state: "ready", job: Promise.resolve() })));
+        if (this.shuffle) this.mix(1); // the first one is the song that was picked
+        this.advance();
+    }
+
     /** Skip to the next song. False when nothing is queued. */
     public next(): boolean {
-        if (!this.upcoming.length) return false;
-        this.advance();
+        if (!this.upcoming.length && !(this.repeat === "all" && this.current)) return false;
+        this.leave(true);
         return true;
+    }
+
+    public cycleRepeat() {
+        this.repeat = this.repeat === "off" ? "all" : this.repeat === "all" ? "one" : "off";
+        this.onChange();
+    }
+
+    /** Turning it on reorders the upcoming songs; turning it off keeps the order they are in. */
+    public toggleShuffle() {
+        this.shuffle = !this.shuffle;
+        if (this.shuffle) this.mix(0);
+        this.pump();
+        this.onChange();
+    }
+
+    // Fisher-Yates over upcoming[from..]
+    private mix(from: number) {
+        const a = this.upcoming;
+        for (let i = a.length - 1; i > from; i--) {
+            const j = from + Math.floor(this.rng() * (i - from + 1));
+            [a[i], a[j]] = [a[j], a[i]];
+        }
+    }
+
+    // The current song ended or was skipped: the repeat mode decides whether it comes back. Songs that fail to
+    // start, or are replaced by playNow, never do, so the failure limit still ends a dead queue.
+    private leave(skipped: boolean) {
+        const cur = this.current;
+        if (cur) {
+            // a fresh item: the old one's job may still be in flight
+            const again: QueueItem = { label: cur.label, link: cur.link, track: cur.track, state: "queued" };
+            if (cur.track) Object.assign(again, { state: "ready", job: Promise.resolve() });
+            if (this.repeat === "all") this.upcoming.push(again);
+            else if (this.repeat === "one" && !skipped) this.upcoming.unshift(again);
+        }
+        this.advance();
     }
 
     public remove(index: number) {
@@ -56,6 +108,7 @@ export class Queue {
     }
 
     public clear() {
+        this.failures = 0;
         this.upcoming.length = 0;
         this.onChange();
     }
@@ -65,15 +118,18 @@ export class Queue {
         const gen = ++this.gen;
         this.current = item;
         this.onChange();
-        if (!item) return;
+        if (!item) {
+            this.failures = 0;
+            return;
+        }
         this.start(item, gen);
         this.pump();
     }
 
     private async start(item: QueueItem, gen: number) {
-        const onFinish = () => { if (gen === this.gen) this.advance(); };
+        const onFinish = () => { if (gen === this.gen) this.leave(false); };
         try {
-            if (item.job) {
+            if (item.job && item.state !== "preparing") {
                 await item.job; // look-ahead already prepared (or is preparing) it: play the finished file
                 if (gen !== this.gen) return; // replaced while preparing
                 await this.player.playPrepared(item.track!, onFinish);
@@ -87,12 +143,32 @@ export class Queue {
                 item.track ??= this.player.currentTrack;
                 item.state = "ready";
             }
+            if (gen === this.gen) this.failures = 0;
         } catch (e) {
             if (gen !== this.gen) return;
             item.state = "failed";
-            this.onError(`${item.label}: ${(e as Error).message}`);
-            this.advance();
+            const message = `${item.label}: ${(e as Error).message}`;
+            if (++this.failures >= MAX_FAILURES && this.upcoming.length) {
+                this.stop();
+                // the stop goes first: a long error may be cut off on screen
+                this.onError(`queue stopped after ${MAX_FAILURES} failures (n resumes). ${message}`);
+            } else {
+                this.onError(message);
+                this.advance();
+            }
         }
+    }
+
+    // Keeps the upcoming songs. The ones look-ahead already failed on are retried when the queue resumes.
+    private stop() {
+        this.failures = 0;
+        this.current = undefined;
+        for (const item of this.upcoming) {
+            if (item.state !== "failed") continue;
+            item.state = "queued";
+            item.job = item.error = undefined;
+        }
+        this.onChange();
     }
 
     // One shared job per item, so look-ahead and "reached the front" never download twice.
@@ -121,7 +197,8 @@ export class Queue {
         try {
             for (;;) {
                 await this.current?.job?.catch(() => { /* handled in start() */ });
-                const item = this.upcoming.slice(0, LOOKAHEAD).find((i) => i.state === "queued");
+                // nothing is prepared while the queue is stopped
+                const item = this.current && this.upcoming.slice(0, LOOKAHEAD).find((i) => i.state === "queued");
                 if (!item) break;
                 await this.prepare(item).catch(() => { /* surfaced when the item is reached */ });
             }

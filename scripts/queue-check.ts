@@ -10,6 +10,7 @@ function fake(delay = 20) {
     const log = { prepared: [] as string[], played: [] as string[], finishes: [] as (() => void)[], active: 0, maxActive: 0 };
     let finish: (() => void) | undefined;
     let req = 0;
+    let current: Track | undefined;
     const player = {
         async prepare(item: { keyword?: string; id?: string }): Promise<Track> {
             const label = item.keyword ?? item.id!;
@@ -31,14 +32,30 @@ function fake(delay = 20) {
             req++;
             log.played.push(track.title);
             finish = onFinish;
+            current = track;
             log.finishes.push(onFinish);
         },
-        get currentTrack(): Track | undefined { return finish ? { id: "cur", title: "cur" } : undefined; },
+        get currentTrack(): Track | undefined { return current; },
     };
     return { player, log, end: () => finish?.() };
 }
 
 async function main() {
+    // skipping to a song that is still being prepared uses playQuery (preview), not a silent wait
+    {
+        const f = fake(100);
+        const viaQuery: string[] = [];
+        const playQuery = f.player.playQuery;
+        f.player.playQuery = (item, onFinish) => { viaQuery.push(item.keyword ?? item.id!); return playQuery(item, onFinish); };
+        const q = new Queue(f.player, () => { }, () => { });
+        q.add("a"); q.add("b");
+        await sleep(150); // "a" plays, "b" is mid-prepare
+        q.next();
+        await sleep(250);
+        assert.deepStrictEqual(viaQuery, ["a", "b"]);
+        assert.deepStrictEqual(f.log.played, ["a", "b"]);
+    }
+
     // add() starts the first song at once; the rest are prepared while it "plays", one at a time, in order
     let f = fake();
     let errors: string[] = [];
@@ -90,6 +107,59 @@ async function main() {
     assert.strictEqual(errors.length, 1);
     assert.match(errors[0], /bad1: no results/);
 
+    // 3 start failures in a row stop the queue; the rest stays queued and next() resumes it
+    f = fake(); errors = [];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.add("bad1"); q.add("bad2"); q.add("bad3"); q.add("d"); q.add("e");
+    await sleep(200);
+    assert.strictEqual(q.current, undefined);
+    assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["d", "e"]);
+    assert.deepStrictEqual(f.log.played, []);
+    assert.strictEqual(errors.length, 3);
+    assert.match(errors[2], /stopped after 3 failures.*bad3: no results/);
+    assert.strictEqual(q.next(), true);
+    await sleep(100);
+    assert.deepStrictEqual(f.log.played, ["d"]);
+
+    // songs the look-ahead already failed on are retried after the stop, not failed from the cached error
+    f = fake(); errors = [];
+    let offline = false;
+    const online = f.player.prepare;
+    f.player.prepare = async (item) => {
+        if (offline) throw new Error("offline");
+        return online(item);
+    };
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.add("a");
+    await sleep(50);
+    offline = true;
+    for (const label of ["b", "c", "d", "e"]) q.add(label);
+    q.playNow("x"); // x, b, c fail; look-ahead had already failed on d too
+    await sleep(100);
+    assert.deepStrictEqual(q.upcoming.map((i) => i.state), ["queued", "queued"]);
+    offline = false;
+    q.next();
+    await sleep(100);
+    assert.deepStrictEqual(f.log.played, ["a", "d"]);
+
+    // a success in between resets the count
+    f = fake(); errors = [];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    for (const label of ["bad1", "bad2", "ok", "bad3", "bad4", "ok2"]) q.add(label);
+    await sleep(150);
+    f.end();
+    await sleep(150);
+    assert.deepStrictEqual(f.log.played, ["ok", "ok2"]);
+
+    // a queue drained by failures does not count against the next song added
+    f = fake(); errors = [];
+    q = new Queue(f.player, () => { }, (m) => errors.push(m));
+    q.add("bad1"); q.add("bad2");
+    await sleep(100);
+    q.add("bad3"); q.add("ok");
+    await sleep(100);
+    assert.deepStrictEqual(f.log.played, ["ok"]);
+
     // playNow replaces the current song, keeps the rest; the replaced song's finish is ignored
     f = fake();
     q = new Queue(f.player, () => { }, () => { });
@@ -123,6 +193,76 @@ async function main() {
     f.end();
     await sleep(20);
     assert.strictEqual(q.current, undefined);
+
+    // offline: cached tracks replace the queue and play back to back without preparing (no network)
+    f = fake();
+    q = new Queue(f.player, () => { }, () => { });
+    q.playCached([{ id: "1", title: "one" }, { id: "2", title: "two" }]);
+    await sleep(20);
+    f.end();
+    await sleep(20);
+    assert.deepStrictEqual(f.log.played, ["one", "two"]);
+    assert.deepStrictEqual(f.log.prepared, []);
+
+    // repeat all: ended and skipped songs go to the back, without being prepared again
+    f = fake(5);
+    q = new Queue(f.player, () => { }, () => { });
+    q.cycleRepeat();
+    assert.strictEqual(q.repeat, "all");
+    q.add("a"); q.add("b");
+    await sleep(50);
+    f.end();
+    await sleep(20);
+    assert.strictEqual(q.next(), true);
+    await sleep(20);
+    f.end();
+    await sleep(20);
+    assert.deepStrictEqual(f.log.played, ["a", "b", "a", "b"]);
+    assert.deepStrictEqual(f.log.prepared, ["a", "b"]);
+    q.clear();
+    assert.strictEqual(q.next(), true, "a lone song restarts");
+    await sleep(20);
+    assert.strictEqual(f.log.played.at(-1), "b");
+
+    // repeat one: a natural end replays, next() moves on
+    f = fake(5);
+    q = new Queue(f.player, () => { }, () => { });
+    q.cycleRepeat(); q.cycleRepeat();
+    assert.strictEqual(q.repeat, "one");
+    q.add("a"); q.add("b");
+    await sleep(50);
+    f.end();
+    await sleep(20);
+    q.next();
+    await sleep(20);
+    f.end();
+    await sleep(20);
+    assert.deepStrictEqual(f.log.played, ["a", "a", "b", "b"]);
+    assert.strictEqual(q.next(), false, "nothing to skip to");
+
+    // failing songs are not repeated, and the failure limit still stops the queue
+    for (const presses of [1, 2]) {
+        f = fake(5); errors = [];
+        q = new Queue(f.player, () => { }, (m) => errors.push(m));
+        for (let i = 0; i < presses; i++) q.cycleRepeat();
+        for (const label of ["bad1", "bad2", "bad3", "d"]) q.add(label);
+        await sleep(100);
+        assert.strictEqual(q.current, undefined);
+        assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["d"]);
+        assert.strictEqual(errors.length, 3);
+    }
+
+    // shuffle: reorders what is waiting, places later adds at random, keeps the picked offline song first
+    f = fake(5);
+    q = new Queue(f.player, () => { }, () => { }, () => 0);
+    for (const label of ["a", "b", "c", "d"]) q.add(label);
+    q.toggleShuffle();
+    assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["c", "d", "b"]);
+    q.add("e");
+    assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["e", "c", "d", "b"]);
+    q.playCached(["1", "2", "3"].map((id) => ({ id, title: id })));
+    assert.strictEqual(q.current?.label, "1");
+    assert.deepStrictEqual(q.upcoming.map((i) => i.label), ["3", "2"]);
 
     console.log("queue-check OK");
 }

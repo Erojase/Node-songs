@@ -1,16 +1,16 @@
 # Soundbound
 
-Terminal music player. Type a song name, it searches YouTube, downloads the audio as wav (cached in `temp/`) and plays it with ffplay. Playlists are JSON files in `playlists/`.
+Terminal music player. Type a song name, it searches YouTube, downloads the audio as wav (cached in `temp/`) and plays it with mpv. Playlists are JSON files in `playlists/`.
 
-## Setup (macOS)
+## Setup (macOS 15 or later)
 
 ```sh
-bash utils/resourceProvision.sh   # downloads yt-dlp, ffmpeg, ffplay into resources/ (sha256-verified)
+bash utils/resourceProvision.sh   # downloads yt-dlp, ffmpeg, mpv into resources/ (sha256-verified)
 npm install
 npm start
 ```
 
-The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
+The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv is native; set `MPV_BIN` to use another mpv binary.
 
 ## Queue
 
@@ -18,8 +18,12 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon.
 - **Add to Queue** keeps prompting, so you can line up several songs. Press enter on an empty line to finish.
 - Queued songs are downloaded one at a time while the current one plays (the next 3 are prepared ahead), so the next song starts instantly.
 - **Queue** shows what is next and its download state; enter removes the selected song.
+- On the main menu, `r` cycles repeat (off, all, one) and `s` toggles shuffle. Repeat one replays the song when it ends; `n` still moves on. Turning shuffle off keeps the current order.
 - `n` skips to the next queued song. **Play Song** plays now and keeps the queue; **Play Playlist** replaces the queue with the playlist.
+- **Playlists** also offers shuffle play, removing and moving songs, renaming, deleting (asks first) and importing a text file with one song per line.
+- After 3 songs in a row fail to start (for example with no network), the queue stops and keeps the remaining songs; `n` resumes.
 - The queue lives in memory only; it is empty after a restart.
+- **Offline** lists the songs already downloaded and needs no internet. Enter plays from that song to the end of the list, replacing the queue. Lyrics still need a connection.
 
 ## Progressive playback (experimental)
 
@@ -40,7 +44,7 @@ To compare first-range, preview, and full-download timings for one query, run `n
 - Text prompts: enter confirms, escape cancels.
 - Play/pause media key works globally. macOS needs the terminal app to be allowed under
   System Settings → Privacy & Security → Accessibility (and Input Monitoring); without it the key is ignored and the rest still works.
-- Volume changes apply from the next song.
+- Volume changes apply immediately and are remembered for the next launch.
 - Press l on the main screen or choose Lyrics to view timed lyrics for the current track. Use left/right to seek; the current line follows playback. LRCLIB is queried on demand and candidates are shown when metadata matching is uncertain.
 
 On macOS the current song also appears in Control Center's Now Playing, with play/pause, next, seek and media keys. The helper needs `swiftc` (Xcode command line tools); rerun `utils/resourceProvision.sh` to build it.
@@ -56,7 +60,7 @@ On macOS the current song also appears in Control Center's Now Playing, with pla
 
 ## Layout
 
-`index.ts` wiring · `menu.ts` UI · `input.ts` keyboard · `player.ts` yt-dlp + ffplay · `playlist.ts` playlist storage · `keys.ts` key names
+`index.ts` wiring · `menu.ts` UI · `input.ts` keyboard · `player.ts` yt-dlp + mpv · `playlist.ts` playlist storage · `keys.ts` key names
 
 ## Notes
 

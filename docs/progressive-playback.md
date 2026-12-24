@@ -2,9 +2,9 @@
 
 ## Implemented behavior
 
-`Fetcher.fetchStream` already downloads full audio with HTTP range requests in 1,000,000-byte chunks, up to three requests at a time. It writes the chunks at their final offsets in a `.part` file and renames the file only after the download succeeds. `Player` starts `ffplay` only after that file is complete (or starts a short preview and swaps to the full file later).
+`Fetcher.fetchStream` already downloads full audio with HTTP range requests in 1,000,000-byte chunks, up to three requests at a time. It writes the chunks at their final offsets in a `.part` file and renames the file only after the download succeeds. `Player` starts `mpv` only after that file is complete (or starts a short preview and crossfades to the full file later).
 
-Progressive playback is enabled with `SOUNDBOUND_PROGRESSIVE=1`. For full, non-HLS URLs, `Fetcher.progressiveFile` verifies the initial byte range, streams ordered chunks into an `ffplay` stdin pipe, and writes the same bytes to a temporary file. The file is renamed into the cache only after every range succeeds. Playback then switches to the completed seekable file.
+Progressive playback is enabled with `SOUNDBOUND_PROGRESSIVE=1`. For full, non-HLS URLs, `Fetcher.progressiveFile` verifies the initial byte range, streams ordered chunks into an `mpv` stdin pipe, and writes the same bytes to a temporary file. The file is renamed into the cache only after every range succeeds. Playback then switches to the completed seekable file.
 
 If the initial range fails, the existing preview/download path is used. If a later chunk fails, the player falls back to the normal full download and resumes from its current position. Pause and seek abort the pipe and use the full-file fallback before playback resumes. Queue look-ahead continues to prepare complete files, and it can wait on an in-progress progressive cache fill for the same track.
 

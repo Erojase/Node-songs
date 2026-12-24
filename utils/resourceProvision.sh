@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# Downloads yt-dlp, ffmpeg and ffplay (macOS) into ./resources, verifying sha256.
+# Downloads yt-dlp, ffmpeg and mpv (macOS) into ./resources, verifying sha256.
 # Existing binaries are kept; pass --force to re-download.
 set -euo pipefail
 
 # always work from the project root, whatever the caller's cwd
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-YTDLP_VERSION="2026.10.26"
+YTDLP_VERSION="2026.12.12"
 # onedir build: the single-file yt-dlp_macos re-extracts itself on every run and macOS re-verifies it each time (~13s per call)
 YTDLP_URL="https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_macos.zip"
-YTDLP_SHA256="20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1"
+YTDLP_SHA256="29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991"
 
 FFMPEG_URL="https://evermeet.cx/ffmpeg/ffmpeg-9.0.2.zip"
 FFMPEG_SHA256="4acc0be580f9b2788029eb7bd4d645ff87968911b0a62aeeb3940d42d54558d5"
 
-FFPLAY_URL="https://evermeet.cx/ffmpeg/ffplay-9.0.2.zip"
-FFPLAY_SHA256="4077ee5f0361bdfb994ff0205c95aded5301db6f8b02d2068a2fb6505793dc93"
+MPV_VERSION="0.42.0"
+if [[ $(uname -m) == arm64 ]]; then
+    MPV_ASSET="mpv-v${MPV_VERSION}-macos-15-arm.zip"
+    MPV_SHA256="be1b8d2445e6880860869c080b8710dee189721f1fa4689840db6a2c10d7be69"
+else
+    MPV_ASSET="mpv-v${MPV_VERSION}-macos-15-intel.zip"
+    MPV_SHA256="2d2f34350ff844b6014c35f21ca142937275e19c0c673150a8564fcd2f3bfa14"
+fi
+MPV_URL="https://github.com/mpv-player/mpv/releases/download/v${MPV_VERSION}/${MPV_ASSET}"
 
 [[ "${1:-}" == "--force" ]] && rm -rf resources
 
@@ -40,10 +47,23 @@ fetch_zip() {
 
 rm -f yt-dlp_macos.zip
 [[ -d _internal ]] || rm -f yt-dlp_macos # drop a leftover single-file build
+# the pin changed: drop the old build so it is downloaded again
+if [[ -x yt-dlp_macos && $(./yt-dlp_macos --version) != "$YTDLP_VERSION" ]]; then rm -rf yt-dlp_macos _internal; fi
 fetch_zip yt-dlp_macos "$YTDLP_URL" "$YTDLP_SHA256" _internal
 
 fetch_zip ffmpeg "$FFMPEG_URL" "$FFMPEG_SHA256"
-fetch_zip ffplay "$FFPLAY_URL" "$FFPLAY_SHA256"
+rm -f ffplay # replaced by mpv
+
+# the release zip holds mpv.tar.gz, which holds mpv.app; unpack aside so a failed run leaves no half mpv.app
+if [[ ! -e mpv.app ]]; then
+    fetch "$MPV_URL" "$MPV_SHA256" mpv.zip
+    rm -rf mpv.tmp
+    mkdir mpv.tmp
+    unzip -oq mpv.zip -d mpv.tmp
+    tar -xzf mpv.tmp/mpv.tar.gz -C mpv.tmp
+    mv mpv.tmp/mpv.app .
+    rm -rf mpv.tmp mpv.zip
+fi
 
 # OS helpers: built from platform/<os>/ into resources/
 if [[ $(uname) == Darwin ]] && command -v swiftc >/dev/null; then
@@ -59,6 +79,7 @@ fi
 
 # first run of a new binary is slow (macOS verification, ~14s); pay it here instead of on the first search
 ./yt-dlp_macos --version >/dev/null
+./mpv.app/Contents/MacOS/mpv --version >/dev/null
 
 # ponytail: evermeet ffmpeg builds are x86_64 only (Rosetta on Apple Silicon); swap source if arm64 native is needed
 echo "resources ready"

@@ -1,9 +1,12 @@
-import { ChildProcess, spawn, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { finished } from 'stream';
+import { Crossfade, crossfade } from './crossfade';
 import { appDir } from './paths';
 import { Fetcher, ProgressiveFile, Track } from './fetcher';
 import { log } from './log';
+import { Mpv } from './mpv';
 import { Settings } from './settings';
 
 export enum PlayerState {
@@ -14,23 +17,9 @@ export enum PlayerState {
 
 const resourcesDir = path.join(appDir, 'resources');
 const win = process.platform === 'win32';
-// Pause kills ffplay and resume respawns it at the saved position. SIGSTOP is instant but on macOS the audio
-// device keeps replaying its last buffer (the last ~second repeats 2-3x) until the stalled stream is cut.
-// SOUNDBOUND_SIGSTOP=1 opts back in (not on Windows, which has no SIGSTOP).
-// ffplay takes this long from spawn to audible sound; position counts from then, so a swap/resume seek lands where
-// the listener actually is instead of skipping ahead. Calibration knob: measured ~0.3s on an M-series Mac.
-const START_LAG_S = Number(process.env.SOUNDBOUND_START_LAG ?? 0.25);
-const canStop = !win && process.env.SOUNDBOUND_SIGSTOP === '1';
 
 function bin(name: string): string {
     return path.join(resourcesDir, win && !name.endsWith('.exe') ? name + '.exe' : name);
-}
-
-// SIGTERM stays pending on a stopped process, so always follow with SIGCONT.
-function killProc(p: ChildProcess | undefined): void {
-    if (!p) return;
-    p.kill();
-    if (canStop) p.kill('SIGCONT');
 }
 
 // Parse "Duration: hh:mm:ss.xx" from `ffmpeg -i` stderr (cheap, no ffprobe needed).
@@ -44,6 +33,7 @@ export interface FetcherLike {
     resolve(q: string): Promise<Track>;
     cachedFile(t: Track): string | undefined;
     ensureFile(t: Track): Promise<string>;
+    cachedTracks?(): Track[];
     prefetch(t: Track): void;
     progressiveFile?(t: Track): Promise<ProgressiveFile | undefined>;
     /** ~30s clip already downloaded to a local file (fast); undefined = none. */
@@ -67,14 +57,13 @@ export class Player {
     private waiting = false;
     private streaming: Streaming | undefined;
 
-    // ffplay's CLI only sets startup volume, so changes apply on the next launch/seek.
-    public volume = 100;
-
-    // While playing: position = basePos + (now - wallStart). Frozen at basePos while paused.
+    private volumePercent: number;
+    // Position while there is no process to ask (waiting, or paused after the process went away).
     private basePos = 0;
-    private wallStart = 0;
     private durationSec: number | undefined = undefined;
-    private proc: ChildProcess | undefined = undefined;
+    private mpv: Mpv | undefined = undefined;
+    // Swap from this.mpv to currentSongPath in progress; any interruption is just a relaunch of currentSongPath.
+    private fading: Crossfade | undefined;
     private playerState = PlayerState.Idle;
     private currentSongPath = '';
     private activeTrack: Track | undefined;
@@ -83,6 +72,17 @@ export class Player {
 
     public get state(): PlayerState {
         return this.playerState;
+    }
+
+    /** 0-100, applied to the live process. */
+    public get volume(): number {
+        return this.volumePercent;
+    }
+
+    public set volume(volume: number) {
+        this.volumePercent = volume;
+        this.mpv?.setVolume(volume);
+        this.fading?.setVolume(volume);
     }
 
     /** Metadata for the currently selected track, when playback came from a resolved/queued item. */
@@ -97,9 +97,8 @@ export class Player {
 
     /** Seconds into the current song (frozen while paused, 0 when idle). */
     public get position(): number {
-        if (this.waiting) return this.basePos;
-        if (this.playerState === PlayerState.Playing) return this.basePos + Math.max(0, Date.now() / 1000 - this.wallStart);
-        return this.playerState === PlayerState.Paused ? this.basePos : 0;
+        if (this.playerState === PlayerState.Idle) return 0;
+        return this.waiting || !this.mpv ? this.basePos : this.mpv.position;
     }
 
     /** Length of the current song in seconds, when known. */
@@ -124,19 +123,24 @@ export class Player {
             this.onChange();
             return;
         }
+        if (this.fading) { this.launch(t, false); return; }
         const paused = this.playerState === PlayerState.Paused;
-        if (paused && !canStop) { this.basePos = t; this.onChange(); return; } // Windows: resume() spawns at basePos
-        this.launch(t, paused);
+        // mpv ends the file on a seek to its end, even while paused
+        if (paused && this.durationSec !== undefined) t = Math.min(t, Math.max(0, this.durationSec - 0.2));
+        if (this.mpv) this.mpv.seek(t);
+        else this.basePos = t; // resume() launches here
+        this.onChange();
     }
 
     constructor(opts?: { onChange?: () => void; fetcher?: FetcherLike; previewDelayMs?: number; settings?: Settings }) {
         this.onChange = opts?.onChange ?? (() => {});
         this.fetcher = opts?.fetcher ?? new Fetcher();
-        this.previewDelayMs = opts?.previewDelayMs ?? 1500;
+        this.previewDelayMs = opts?.previewDelayMs ?? 0;
         this.settings = opts?.settings ?? new Settings();
+        const saved = this.settings.get('volume'); // settings.json is hand-editable
+        this.volumePercent = Number.isFinite(saved) ? Math.min(100, Math.max(0, saved)) : 100;
         fs.mkdirSync(this.dir, { recursive: true });
         this.pruneCache(this.settings.get('cacheAgeDays'));
-        process.on('exit', () => killProc(this.proc));
     }
 
     // Drop cached audio not touched for `days` days (temp/ otherwise grows forever).
@@ -203,10 +207,10 @@ export class Player {
         if (first) return startFull(first);
         log('play:preview_wait', { q, req });
         let pv: { track: Track; file: string } | undefined;
-        try { pv = await this.fetcher.preview?.(q); } catch { /* no preview: wait for the full file */ }
+        try { pv = await Promise.race([this.fetcher.preview?.(q), outcome.then(() => undefined)]); } catch { /* no preview: wait for the full file */ }
         if (req !== this.reqId) return;
         if (!pv || res) {
-            log('play:no_preview', { q, reason: pv ? 'full_ready' : 'none', req });
+            log('play:no_preview', { q, reason: res ? 'full_ready' : 'none', req });
             return startFull(res ?? await outcome);
         }
         log('play:preview_start', { q, file: pv.file.slice(-40), req });
@@ -234,7 +238,7 @@ export class Player {
             const at = this.position;
             this.streaming = undefined;
             this.waiting = false;
-            if (this.playerState === PlayerState.Playing) this.launch(at, false);
+            if (this.playerState === PlayerState.Playing) this.swap(at);
         }).catch(() => {
             this.recoverProgressive(active);
         });
@@ -261,6 +265,7 @@ export class Player {
     }
 
     private finishNatural(): void {
+        this.stopProc();
         this.streaming = undefined;
         this.waiting = false;
         this.setState(PlayerState.Idle);
@@ -297,13 +302,34 @@ export class Player {
         this.pv = undefined;
         this.waiting = false;
         this.currentSongPath = o.v.file;
+        this.markPlayed(o.v.file);
         this.durationSec = o.v.track.durationSec ?? probeDuration(o.v.file);
-        this.seek(t); // relaunches (or stays paused) at the same position with current volume
+        this.swap(t);
     }
 
-    // ffplay exited on its own (or failed to start).
+    // Move to currentSongPath: crossfade when something is sounding, else launch it at `at`.
+    private swap(at: number): void {
+        if (this.playerState !== PlayerState.Playing || !this.mpv || at <= 0) {
+            this.launch(at, this.playerState === PlayerState.Paused);
+            return;
+        }
+        const fade = this.fading = crossfade(this.mpv, this.currentSongPath, this.volume);
+        void fade.done.then(ok => {
+            if (this.fading !== fade) return;
+            if (!ok) { this.launch(this.position, false); return; }
+            this.fading = undefined;
+            this.attach(fade.incoming);
+        });
+    }
+
+    // mpv exited on its own, failed to start or lost its input.
     private ended(exitCode: number | null = 0): void {
-        log('ffplay:exit', { code: exitCode, pos: Math.round(this.position * 10) / 10, state: this.streaming ? 'streaming' : this.pv ? 'preview' : 'full', waiting: this.waiting });
+        if (this.fading) { this.launch(this.position, false); return; } // the preview ran out mid-swap
+        this.basePos = this.position;
+        this.stopProc();
+        log('mpv:exit', { code: exitCode, pos: Math.round(this.position * 10) / 10, state: this.streaming ? 'streaming' : this.pv ? 'preview' : 'full', waiting: this.waiting });
+        // Gone while paused (a seek past the real end, a crash): not a finish, resume() relaunches at basePos.
+        if (this.playerState === PlayerState.Paused && !this.waiting) { this.onChange(); return; }
         if (this.streaming) {
             this.basePos = Math.min(this.position, this.durationSec ?? Infinity);
             this.waiting = true;
@@ -331,13 +357,18 @@ export class Player {
         return track;
     }
 
+    /** Songs already on disk (offline playback). */
+    public cachedTracks(): Track[] {
+        return this.fetcher.cachedTracks?.() ?? [];
+    }
+
     /** Play a track from `prepare` (instant when the file is cached). */
     public async playPrepared(track: Track, onFinish: () => void): Promise<void> {
         await this.playTrack(track, onFinish, ++this.reqId);
     }
 
     // Cached file, else download first (~0.5s via the resolved URL, yt-dlp as fallback inside Fetcher).
-    // Not played straight from the stream URL: ffplay on a fresh googlevideo URL dies at ~200ms about half the time.
+    // Not played straight from the stream URL: a fresh googlevideo URL dies at ~200ms about half the time.
     private async playTrack(track: Track, onFinish: () => void, req: number): Promise<void> {
         const file = this.fetcher.cachedFile(track) ?? await this.fetcher.ensureFile(track);
         if (req !== this.reqId) return;
@@ -345,7 +376,7 @@ export class Player {
         this.begin(file, onFinish, track.durationSec);
     }
 
-    /** `source` is a local path or an http(s) URL (ffplay has no reconnect option, so streams don't auto-reconnect). */
+    /** `source` is a local path or an http(s) URL (streams don't auto-reconnect). */
     public play(source: string, onFinish: () => void, opts?: { startAt?: number; durationSec?: number }): void {
         this.reqId++; // invalidate any in-flight playQuery
         this.setCurrentTrack(undefined);
@@ -357,9 +388,16 @@ export class Player {
         this.pv = undefined;
         this.waiting = false;
         this.currentSongPath = source;
+        this.markPlayed(source);
         this.finishCallback = onFinish;
         this.durationSec = durationSec ?? (/^https?:\/\//i.test(source) ? undefined : probeDuration(source));
         this.launch(Math.max(0, startAt ?? 0), false);
+    }
+
+    // pruneCache and evictBySize go by mtime, so a played file must look fresh.
+    private markPlayed(file: string): void {
+        const now = new Date();
+        try { fs.utimesSync(file, now, now); } catch { /* a URL, or deleted meanwhile: playback reports it */ }
     }
 
     public play_pause(): void {
@@ -380,77 +418,50 @@ export class Player {
             this.recoverProgressive(active);
             return;
         }
-        if (canStop && this.proc) this.proc.kill('SIGSTOP');
-        else this.stopProc(); // Windows: kill, resume respawns at basePos
+        if (this.fading) { this.launch(this.basePos, true); return; }
+        this.mpv?.setPaused(true);
         this.setState(PlayerState.Paused);
     }
 
     public resume(): void {
         if (this.playerState !== PlayerState.Paused) return;
         if (this.waiting) { this.setState(PlayerState.Playing); return; } // nothing to respawn yet
-        if (canStop && this.proc) {
-            this.wallStart = Date.now() / 1000;
-            this.proc.kill('SIGCONT');
+        if (this.mpv) {
+            this.mpv.setPaused(false);
             this.setState(PlayerState.Playing);
         } else this.launch(this.basePos, false);
     }
 
-    // Kill silently: detaching this.proc first makes the exit handler ignore it.
+    // Kill silently: detaching this.mpv and this.fading first makes their handlers ignore it.
     private stopProc(): void {
-        const p = this.proc;
-        this.proc = undefined;
-        killProc(p);
+        const m = this.mpv, fade = this.fading;
+        this.mpv = undefined;
+        this.fading = undefined;
+        fade?.cancel();
+        m?.kill();
     }
 
     private launch(offsetSeconds: number, startPaused: boolean): void {
-        log('ffplay:spawn', { src: this.currentSongPath.slice(-50), at: Math.round(offsetSeconds * 10) / 10, paused: startPaused });
+        log('mpv:spawn', { src: this.currentSongPath.slice(-50), at: Math.round(offsetSeconds * 10) / 10, paused: startPaused });
         this.stopProc();
-        const p = spawn(bin('ffplay'), [
-            '-loglevel', 'quiet',
-            '-nodisp', '-autoexit',
-            '-volume', `${this.volume}`,
-            '-ss', `${offsetSeconds}`,
-            '-i', this.currentSongPath,
-        ], { stdio: 'ignore' });
-        this.proc = p;
-        this.basePos = offsetSeconds;
-        this.wallStart = Date.now() / 1000 + START_LAG_S;
-        const done = () => {
-            if (this.proc !== p) return;
-            this.proc = undefined;
-            this.ended(1);
-        };
-        p.on('exit', (code) => {
-            if (this.proc !== p) return;
-            this.proc = undefined;
-            this.ended(code);
-        });
-        p.on('error', done);
-        if (startPaused && canStop) p.kill('SIGSTOP');
+        this.attach(new Mpv(this.currentSongPath, { volume: this.volume, start: offsetSeconds, paused: startPaused }));
         this.setState(startPaused ? PlayerState.Paused : PlayerState.Playing);
     }
 
     private launchPipe(input: NodeJS.ReadableStream): void {
         this.stopProc();
-        const p = spawn(bin('ffplay'), [
-            '-loglevel', 'quiet', '-nodisp', '-autoexit', '-volume', `${this.volume}`, '-i', 'pipe:0',
-        ], { stdio: ['pipe', 'ignore', 'ignore'] });
-        this.proc = p;
-        this.basePos = 0;
-        this.wallStart = Date.now() / 1000 + START_LAG_S;
-        const done = () => {
-            if (this.proc !== p) return;
-            this.proc = undefined;
-            this.ended(1);
-        };
-        p.on('exit', (code) => {
-            if (this.proc !== p) return;
-            this.proc = undefined;
-            this.ended(code);
-        });
-        p.on('error', done);
-        input.pipe(p.stdin!);
+        const m = new Mpv('-', { volume: this.volume, stdin: input });
+        this.attach(m);
+        // mpv sees no end of file when its source breaks
+        finished(input, { writable: false }, e => { if (e && this.mpv === m) this.ended(1); });
         this.setState(PlayerState.Playing);
+    }
+
+    private attach(m: Mpv): void {
+        this.mpv = m;
+        m.onExit = code => { if (this.mpv === m) this.ended(code); };
+        // Without IPC it may still play, but cannot be controlled: treat it as a failed launch.
+        void m.ready.then(ok => { if (!ok && this.mpv === m) this.ended(1); });
     }
 
     private setState(s: PlayerState): void {

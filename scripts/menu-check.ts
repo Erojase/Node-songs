@@ -1,8 +1,13 @@
 import assert from "assert";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { PassThrough } from "stream";
 import { Input } from "../input";
+import { LyricsClient } from "../lyrics";
 import { Menu } from "../menu";
 import { PlayerState } from "../player";
+import { Playlist } from "../playlist";
 
 // capture frames instead of drawing them
 let frame = "";
@@ -15,8 +20,14 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
 (async () => {
     const input = new Input();
     const press = async (name: string) => { (input as any).push({ name, ch: "" }); await tick(); };
-    const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0 };
-    void new Menu(player as any, {} as any, input, {} as any).run();
+    const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0, currentTrack: undefined as any,
+        playQuery: async () => {}, prepare: async () => ({ id: "x", title: "x" }), searchUrl: async (k: string) => `u:${k}` };
+    const values: any = { cacheSizeMb: 500, cacheAgeDays: 30, streamTtlHours: 1, progressive: false, volume: 50 };
+    const settings = { get: (k: string) => values[k], set: (k: string, v: unknown) => { values[k] = v; } };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menu-check-"));
+    const playlists = new Playlist(player as any, dir);
+    const menu = new Menu(player as any, playlists, input, settings as any);
+    void menu.run();
     await tick();
 
     await press("escape");
@@ -25,9 +36,99 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     await press("down"); // wraps to the first item
     while (selected() !== "Playlists") await press("down");
     await press("return");
-    for (const label of ["List Playlists", "Create Playlist", "Play Playlist", "Add Song"]) assert.ok(frame.includes(label), label);
+    for (const label of ["List Playlists", "Create Playlist", "Play Playlist", "Shuffle Play", "Add Song", "Remove Song",
+        "Move Song", "Import Song List", "Rename Playlist", "Delete Playlist"]) assert.ok(frame.includes(label), label);
+
+    let answer = "";
+    input.getWord = async () => answer;
+    const open = async (label: string) => {
+        await press("home");
+        while (selected() !== label) await press("down");
+        await press("return");
+    };
+    const songs = (name: string) => playlists.GetSongs(name).map((s) => s.name).join();
+    playlists.CreatePlaylist("mix");
+
+    // import: a quoted path, as a terminal drag-and-drop may give it
+    const list = path.join(dir, "my songs.txt");
+    fs.writeFileSync(list, "a\nb\nc\n");
+    answer = `'${list}'`;
+    await open("Import Song List");
+    await press("return");
+    await tick();
+    assert.strictEqual(songs("mix"), "a,b,c");
+    assert.ok(frame.includes("Imported 3, skipped 0"), "import result is shown");
+
+    await open("Move Song");
+    for (const k of ["return", "return", "end", "return", "escape"]) await press(k);
+    assert.strictEqual(songs("mix"), "b,c,a");
+
+    await open("Remove Song");
+    for (const k of ["return", "down", "return", "escape"]) await press(k);
+    assert.strictEqual(songs("mix"), "b,a");
+
+    await open("Shuffle Play");
+    await press("return");
+    assert.ok(frame.includes('Shuffling "mix" (2 songs)'), "shuffle play");
+
+    answer = "best";
+    await open("Rename Playlist");
+    await press("return");
+    assert.deepStrictEqual(playlists.ListPlaylists(), ["best"]);
+
+    // delete needs an explicit yes; the default and esc keep the playlist
+    await open("Delete Playlist");
+    await press("return");
+    await press("return");
+    assert.deepStrictEqual(playlists.ListPlaylists(), ["best"]);
+    await open("Delete Playlist");
+    await press("return");
+    await press("escape");
+    assert.deepStrictEqual(playlists.ListPlaylists(), ["best"]);
+    await open("Delete Playlist");
+    for (const k of ["return", "down", "return"]) await press(k);
+    assert.deepStrictEqual(playlists.ListPlaylists(), []);
+    fs.rmSync(dir, { recursive: true });
     await press("escape");
     assert.strictEqual(selected(), "Playlists", "esc leaves the submenu");
+
+    for (const ch of ["-", "-", "+"]) { (input as any).push({ name: "", ch }); await tick(); }
+    assert.strictEqual(values.volume, player.volume, "+/- saves the volume");
+    assert.ok(player.volume < 50);
+
+    // settings screen: edit a number, reject a bad one, toggle a boolean
+    while (selected() !== "Settings") await press("down");
+    await press("return");
+    assert.ok(frame.includes("Audio cache cap"), "settings screen opens");
+    let typed = "42";
+    input.getWord = async () => typed;
+    await press("return");
+    assert.strictEqual(values.cacheSizeMb, 42);
+    typed = "-1";
+    await press("return");
+    assert.strictEqual(values.cacheSizeMb, 42);
+    assert.ok(frame.includes("Invalid: enter a whole number"), "bad number is rejected");
+    for (let i = 0; i < 3; i++) await press("down");
+    await press("return");
+    assert.strictEqual(values.progressive, true);
+    await press("escape");
+    assert.strictEqual(selected(), "Settings", "esc leaves settings");
+
+    // lyrics screen: no track, then the track changes, then pick a match (no network)
+    const candidate = (trackName: string) => ({ score: 0.5, record: { trackName, artistName: "A", plainLyrics: `words of ${trackName}` } });
+    LyricsClient.prototype.lookup = async () => [candidate("One"), candidate("Two")] as any;
+    while (selected() !== "Lyrics") await press("up");
+    await press("return");
+    assert.ok(frame.includes("No resolved track details"), "lyrics screen without a track");
+    player.currentTrack = { id: "x", title: "Song X" };
+    menu.refresh();
+    await tick();
+    assert.ok(frame.includes("Choose a match"), "refresh follows the track change");
+    await press("down");
+    await press("return");
+    assert.ok(frame.includes("words of Two"), "chosen match is shown");
+    await press("escape");
+    assert.strictEqual(selected(), "Lyrics", "esc leaves lyrics");
 
     // a lone Esc must not wait for readline's default 500ms
     const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });

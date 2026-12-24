@@ -1,12 +1,12 @@
 /**
  * Network benchmark for the non-YouTube sources (NOT part of `npm test`).
  *   npx tsx scripts/bench-sources.ts
- * Env: BENCH_SOURCES=audius,itunes-preview  BENCH_QUERIES=3 (first N)  BENCH_GAP_MS=1000  BENCH_FFPLAY=0  BENCH_OUT=file.json
+ * Env: BENCH_SOURCES=audius,itunes-preview  BENCH_QUERIES=3 (first N)  BENCH_GAP_MS=1000  BENCH_MPV=0  BENCH_OUT=file.json
  * Never touches YouTube. Sequential, >=1s between requests. Exits 0 with a message when offline.
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { mpvBin } from '../mpv';
 import { Source, SourceHit } from '../sources/types';
 import { AudiusSource } from '../sources/audius';
 import { SoundCloudSource } from '../sources/soundcloud';
@@ -23,10 +23,9 @@ const ALL: Source[] = [new AudiusSource(), new SoundCloudSource(), new InternetA
     new DeezerPreviewSource(), new ItunesPreviewSource(), new OpenverseSource()];
 const GAP = Number(process.env.BENCH_GAP_MS ?? 1000);
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-const FFPLAY = path.join(__dirname, '..', 'resources', 'ffplay');
 
 interface Row { source: string; query: string; ms: number; hit?: SourceHit; error?: string; overlap?: number; verdict?: string;
-    fetchStatus?: number; mbps?: number; fetchNote?: string; ffplayOk?: boolean }
+    fetchStatus?: number; mbps?: number; fetchNote?: string; mpvOk?: boolean }
 
 async function rangeFetch(h: SourceHit): Promise<Pick<Row, 'fetchStatus' | 'mbps' | 'fetchNote'>> {
     const t0 = Date.now();
@@ -41,13 +40,13 @@ async function rangeFetch(h: SourceHit): Promise<Pick<Row, 'fetchStatus' | 'mbps
     } catch (e) { return { fetchStatus: 0, fetchNote: (e as Error).name === 'TimeoutError' ? 'timeout' : (e as Error).message }; }
 }
 
-function ffplay4s(url: string): Promise<boolean> {
+function mpv4s(url: string): Promise<boolean> {
     return new Promise(resolve => {
-        const p = spawn(FFPLAY, ['-nodisp', '-autoexit', '-volume', '0', '-loglevel', 'error', '-user_agent', UA, '-i', url], { stdio: 'ignore' });
+        const p = spawn(mpvBin(), ['--no-config', '--no-video', '--ao=null', '--length=4', '--msg-level=all=error', `--user-agent=${UA}`, url], { stdio: 'ignore' });
         let done = false;
         const fin = (ok: boolean) => { if (!done) { done = true; clearTimeout(t); p.kill('SIGKILL'); resolve(ok); } };
-        const t = setTimeout(() => fin(true), 4000);
-        p.on('exit', () => fin(false));
+        const t = setTimeout(() => fin(true), 8000); // still running: opening was slow, not dead
+        p.on('exit', code => fin(code === 0)); // 0 = reached --length
         p.on('error', () => fin(false));
     });
 }
@@ -77,20 +76,20 @@ async function main() {
             if (row.hit?.streamUrl) {
                 Object.assign(row, await rangeFetch(row.hit));
                 await sleep(GAP);
-                if (process.env.BENCH_FFPLAY !== '0' && fs.existsSync(FFPLAY)) row.ffplayOk = await ffplay4s(row.hit.streamUrl);
+                if (process.env.BENCH_MPV !== '0' && fs.existsSync(mpvBin())) row.mpvOk = await mpv4s(row.hit.streamUrl);
             }
             rows.push(row);
             console.log(`${src.name.padEnd(16)} ${query.padEnd(28)} ${String(row.ms).padStart(5)}ms ${(row.verdict ?? (row.error ? 'ERR' : 'none')).padEnd(14)} ` +
-                `${row.fetchStatus ?? '-'} ${row.mbps ?? '-'}MB/s ffplay=${row.ffplayOk ?? '-'} ${row.fetchNote ?? ''} | ${row.hit ? `${row.hit.artist} - ${row.hit.title}` : row.error ?? ''}`);
+                `${row.fetchStatus ?? '-'} ${row.mbps ?? '-'}MB/s mpv=${row.mpvOk ?? '-'} ${row.fetchNote ?? ''} | ${row.hit ? `${row.hit.artist} - ${row.hit.title}` : row.error ?? ''}`);
         }
     }
-    console.log('\nsource            median ms  right  playable(range)  playable(ffplay)  errors');
+    console.log('\nsource            median ms  right  playable(range)  playable(mpv)  errors');
     for (const name of [...new Set(rows.map(r => r.source))]) {
         const rs = rows.filter(r => r.source === name);
         const ms = rs.map(r => r.ms).sort((a, b) => a - b);
         const right = rs.filter(r => r.verdict === 'right');
         console.log(`${name.padEnd(17)} ${String(ms[Math.floor(ms.length / 2)]).padStart(8)}  ${right.length}/${rs.length}    ` +
-            `${right.filter(r => (r.fetchStatus === 200 || r.fetchStatus === 206) && !r.fetchNote).length}/${rs.length}              ${right.filter(r => r.ffplayOk).length}/${rs.length}              ${rs.filter(r => r.error).length}`);
+            `${right.filter(r => (r.fetchStatus === 200 || r.fetchStatus === 206) && !r.fetchNote).length}/${rs.length}              ${right.filter(r => r.mpvOk).length}/${rs.length}              ${rs.filter(r => r.error).length}`);
     }
     if (process.env.BENCH_OUT) fs.writeFileSync(process.env.BENCH_OUT, JSON.stringify(rows, null, 1));
 }

@@ -9,6 +9,7 @@ import { execFile, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { mpvBin } from '../mpv';
 import { appDir } from '../paths';
 import { YoutubeiSource, YtClient } from '../sources/youtubei';
 
@@ -36,15 +37,14 @@ async function probe(url: string) {
     } catch (e) { return { status: -1, dlMs: Date.now() - t, bytes: 0, err: String(e) }; }
 }
 
-/** 'alive' = still playing after 4s, else the ffplay stderr / exit code. FFPLAY_ARGS adds extra input options (e.g. -user_agent X). */
-function ffplayAlive(url: string): Promise<string> {
+/** 'alive' = played 4s, else the mpv errors / exit code. MPV_ARGS adds extra options (e.g. --user-agent=X). */
+function mpvAlive(url: string): Promise<string> {
     return new Promise(resolve => {
-        const bin = path.join(appDir, 'resources', 'ffplay');
-        const p = spawn(bin, ['-nodisp', '-autoexit', '-volume', '0', '-loglevel', 'error', ...(process.env.FFPLAY_ARGS?.split(' ').filter(Boolean) ?? []), '-i', url], { stdio: ['ignore', 'ignore', 'pipe'] });
+        const p = spawn(mpvBin(), ['--no-config', '--no-video', '--ao=null', '--length=4', '--msg-level=all=error', ...(process.env.MPV_ARGS?.split(' ').filter(Boolean) ?? []), url], { stdio: ['ignore', 'pipe', 'ignore'] });
         let err = '', dead = false;
-        p.stderr!.on('data', d => { err += d; });
-        p.on('exit', c => { dead = true; setTimeout(() => resolve(`dead code=${c} ${err.trim().slice(-200)}`), 50); });
-        setTimeout(() => { if (!dead) resolve('alive'); p.kill('SIGKILL'); }, 4000);
+        p.stdout!.on('data', d => { err += d; }); // mpv logs to stdout
+        const t = setTimeout(() => { if (!dead) resolve('alive'); p.kill('SIGKILL'); }, 8000);
+        p.on('exit', c => { dead = true; clearTimeout(t); setTimeout(() => resolve(c === 0 ? 'alive' : `dead code=${c} ${err.trim().slice(-200)}`), 50); });
     });
 }
 
@@ -95,13 +95,13 @@ async function one(src: YoutubeiSource, label: string, q: string, run: number, f
         const ms = Date.now() - t;
         if (!hit?.streamUrl) return line({ label, q, run, resolveMs: ms, error: 'no streamUrl', title: hit?.title });
         const p = await probe(hit.streamUrl);
-        // ffplay straight on the URL (it sends no/open-ended Range, which googlevideo 403s for some clients), and on the 1MB bounded-Range chunk (what Fetcher does)
+        // mpv straight on the URL (it sends no/open-ended Range, which googlevideo 403s for some clients), and on the 1MB bounded-Range chunk (what Fetcher does)
         const chunk = path.join(os.tmpdir(), 'bench-chunk.m4a');
         process.env.KEEP_CHUNK = chunk;
         const p2 = ff && p.status === 206 ? await probe(hit.streamUrl) : p;
-        const alive = ff && p.status === 206 ? await ffplayAlive(hit.streamUrl) : undefined;
-        const aliveFile = ff && p2.status === 206 ? await ffplayAlive(chunk) : undefined;
-        line({ label, q, run, resolveMs: ms, id: hit.id, title: hit.title, artist: hit.artist, dur: hit.durationSec, probe: p, ffplay4sUrl: alive, ffplay4sChunkFile: aliveFile,
+        const alive = ff && p.status === 206 ? await mpvAlive(hit.streamUrl) : undefined;
+        const aliveFile = ff && p2.status === 206 ? await mpvAlive(chunk) : undefined;
+        line({ label, q, run, resolveMs: ms, id: hit.id, title: hit.title, artist: hit.artist, dur: hit.durationSec, probe: p, mpv4sUrl: alive, mpv4sChunkFile: aliveFile,
             itag: new URL(hit.streamUrl).searchParams.get('itag'), mime: new URL(hit.streamUrl).searchParams.get('mime') });
     } catch (e) {
         line({ label, q, run, resolveMs: Date.now() - t, error: String(e).slice(0, 200) });

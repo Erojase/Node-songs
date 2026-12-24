@@ -8,5 +8,5 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["*.ts", "scripts/*.ts", "platform/*.ts"]
+  "include": ["*.ts", "scripts/*.ts", "platform/*.ts", "screens/*.ts"]
 }
