@@ -23,6 +23,12 @@ pub enum Command {
     },
     Toggle,
     Next,
+    Settings,
+    #[serde(rename = "settings.set")]
+    SettingsSet {
+        key: &'static str,
+        value: serde_json::Value,
+    },
     Seek {
         seconds: f64,
     },
@@ -44,6 +50,38 @@ pub enum Command {
     #[serde(rename = "playlist.play")]
     PlaylistPlay {
         name: String,
+        shuffle: bool,
+    },
+    #[serde(rename = "playlist.rename")]
+    PlaylistRename {
+        name: String,
+        to: String,
+    },
+    #[serde(rename = "playlist.move")]
+    PlaylistMove {
+        name: String,
+        from: usize,
+        to: usize,
+    },
+    /// `from` is a YouTube playlist link or the path of a text file.
+    #[serde(rename = "playlist.import")]
+    PlaylistImport {
+        name: String,
+        from: String,
+    },
+    /// Cycles off, all, one.
+    Repeat,
+    Shuffle,
+    Library {
+        kind: LibraryKind,
+    },
+    /// Without an `id` the whole list plays.
+    #[serde(rename = "library.play")]
+    LibraryPlay {
+        kind: LibraryKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        shuffle: bool,
     },
     /// Asks for the covers of all its songs.
     #[serde(rename = "playlist.covers")]
@@ -77,6 +115,9 @@ pub enum Event {
         path: PathBuf,
     },
     Lyrics(Lyrics),
+    Settings(SettingsView),
+    Library(LibraryView),
+    Import(ImportView),
     Results {
         query: String,
         results: Vec<SearchResult>,
@@ -92,6 +133,16 @@ pub enum Event {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub cache_size_mb: f64,
+    pub cache_age_days: f64,
+    pub stream_ttl_hours: f64,
+    pub progressive: bool,
+    pub radio: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct StateEvent {
     pub playback: Playback,
     pub current: Option<Current>,
@@ -99,6 +150,55 @@ pub struct StateEvent {
     pub duration: Option<f64>,
     pub volume: f64,
     pub upcoming: Vec<ItemView>,
+    #[serde(default)]
+    pub repeat: Repeat,
+    #[serde(default)]
+    pub shuffle: bool,
+    /// There is something for Next to go to.
+    #[serde(default, rename = "canNext")]
+    pub can_next: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryKind {
+    History,
+    Most,
+    Offline,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LibraryView {
+    pub kind: LibraryKind,
+    pub songs: Vec<LibrarySong>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LibrarySong {
+    pub id: String,
+    pub name: String,
+    pub artist: Option<String>,
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportView {
+    pub name: String,
+    pub done: u32,
+    pub total: u32,
+    pub added: u32,
+    pub skipped: u32,
+    pub failed: u32,
+    pub finished: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]

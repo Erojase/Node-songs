@@ -1,7 +1,7 @@
 //! What the window shows, built from engine events. No UI types here.
 
 use crate::protocol::{
-    Command, Event, ItemState, LyricLine, Lyrics, Playback, PlaylistView, SearchResult, StateEvent,
+    Command, Event, ItemState, LyricLine, Lyrics, Playback, PlaylistView, SearchResult, SettingsView, StateEvent, ImportView, LibraryView,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,12 +26,27 @@ pub struct Model {
     pub creating: Option<String>,
     /// The name, as typed, of a playlist that was just created.
     pub created: Option<String>,
+    /// The playlist being created is a new name for an old one.
+    pub renaming: bool,
+    /// The new name, as the engine has it, of a playlist that was just renamed.
+    pub renamed: Option<String>,
+    /// The playlist a song is being added to.
+    pub adding_to: Option<String>,
+    /// What just happened out of sight, such as a song going into a playlist.
+    pub notice: Option<String>,
+    pub library: Option<LibraryView>,
+    /// The running import.
+    pub import: Option<ImportView>,
     /// The search whose answer is awaited.
     pub searching: Option<String>,
     /// The songs to choose from, until one plays or the user goes back.
     pub results: Option<Results>,
     /// Set while the lyrics are open, even under a search.
     pub lyrics: Option<Lyrics>,
+    /// As last sent by the engine.
+    pub settings: Option<SettingsView>,
+    /// The settings take the main area.
+    pub settings_open: bool,
     /// Images by song link, as they arrive.
     covers: HashMap<String, Arc<Path>>,
 }
@@ -39,12 +54,30 @@ pub struct Model {
 impl Model {
     pub fn sent(&mut self, command: &Command) {
         match command {
-            Command::PlaylistAdd { .. } => self.adding = true,
-            Command::PlaylistCreate { name } => self.creating = Some(name.clone()),
+            Command::PlaylistAdd { name, .. } => {
+                self.adding = true;
+                self.adding_to = Some(name.clone());
+                self.notice = None;
+            }
+            Command::PlaylistCreate { name } => {
+                self.creating = Some(name.clone());
+                self.renaming = false;
+            }
+            Command::PlaylistRename { to, .. } => {
+                self.creating = Some(to.clone());
+                self.renaming = true;
+            }
+            Command::PlaylistMove { .. } => self.removing = true,
+            Command::PlaylistImport { .. } => self.notice = None,
             Command::PlaylistRemoveSong { .. } => self.removing = true,
-            Command::Search { query } => self.searching = Some(query.clone()),
-            Command::Lyrics { open } => self.lyrics = open.then_some(Lyrics::Loading),
-            Command::Play { .. } => self.close_search(),
+            Command::Search { query } => {
+                self.searching = Some(query.clone());
+                self.settings_open = false;
+            }
+            Command::Lyrics { open } => {
+                self.lyrics = open.then_some(Lyrics::Loading);
+                self.settings_open &= !open;
+            }
             Command::Enqueue { link, .. } => {
                 let songs = self.results.iter_mut().flat_map(|r| &mut r.songs);
                 for song in songs.filter(|s| s.link == *link) {
@@ -60,11 +93,20 @@ impl Model {
     pub fn apply(&mut self, e: Event) -> bool {
         match e {
             Event::State(state) => self.state = Some(state),
+            Event::Settings(settings) => self.settings = Some(settings),
             Event::Playlists { playlists } => {
                 // By novelty, not by name: the engine may store the accents of a name differently.
                 let is_new = |p: &PlaylistView| !self.playlists.iter().any(|q| q.name == p.name);
-                if playlists.iter().any(is_new) {
+                let new = playlists.iter().find(|p| is_new(p)).map(|p| p.name.clone());
+                if let Some(new) = new {
                     self.created = self.creating.take();
+                    if std::mem::take(&mut self.renaming) {
+                        self.renamed = Some(new);
+                    }
+                }
+                // Only an add changes a song count while one is in flight.
+                if self.adding && let Some(name) = self.adding_to.take() {
+                    self.notice = Some(format!("Added to {name}"));
                 }
                 self.playlists = playlists;
                 self.removing = false;
@@ -72,6 +114,18 @@ impl Model {
             }
             Event::Cover { link, path } => {
                 self.covers.insert(link, path.into());
+            }
+            Event::Library(library) => self.library = Some(library),
+            Event::Import(import) => {
+                if !import.finished {
+                    self.import = Some(import);
+                } else {
+                    self.import = None;
+                    // An import that found nothing already sent its error.
+                    if import.total > 0 {
+                        self.notice = Some(import_summary(&import));
+                    }
+                }
             }
             Event::Lyrics(lyrics) => {
                 if let Lyrics::Failed { message } = &lyrics {
@@ -109,10 +163,12 @@ impl Model {
                 self.error = Some(friendly_error(&message));
                 self.removing = false;
                 self.creating = None;
+                self.adding_to = None;
                 return std::mem::take(&mut self.adding);
             }
             Event::Closed => {
                 self.closed = true;
+                self.import = None;
                 self.searching = None;
                 self.lyrics = None;
             }
@@ -135,7 +191,7 @@ impl Model {
     }
 
     pub fn lyrics_shown(&self) -> bool {
-        self.lyrics.is_some() && !self.browsing()
+        self.lyrics.is_some() && !self.browsing() && !self.settings_open
     }
 
     /// The line being sung, in timed lyrics.
@@ -188,6 +244,17 @@ impl Model {
             "Type a song or artist above and press Enter, then choose from the results."
         }
     }
+}
+
+fn import_summary(import: &ImportView) -> String {
+    let mut text = format!("Imported {} into {}", song_count(import.added as usize), import.name);
+    if import.skipped > 0 {
+        text += &format!(", {} already there", import.skipped);
+    }
+    if import.failed > 0 {
+        text += &format!(", {} not found", import.failed);
+    }
+    text
 }
 
 pub fn format_time(seconds: f64) -> String {
@@ -684,7 +751,7 @@ mod tests {
         assert_eq!(m.searching, None);
         assert_eq!(m.results.as_ref().unwrap().songs.len(), 2);
 
-        // Queueing leaves the list open and marks the song; playing closes it.
+        // Queueing and playing both leave the list open.
         m.sent(&Command::Enqueue {
             query: "u".into(),
             link: "m".into(),
@@ -695,7 +762,7 @@ mod tests {
             query: "t".into(),
             link: "l".into(),
         });
-        assert!(!m.browsing());
+        assert!(m.browsing());
     }
 
     #[test]
@@ -828,5 +895,47 @@ mod tests {
     fn blank_search_sends_nothing() {
         assert_eq!(query("  \t"), None);
         assert_eq!(query(" abba ").as_deref(), Some("abba"));
+    }
+
+    #[test]
+    fn a_rename_reports_the_new_name() {
+        let mut m = Model::default();
+        let lists = |name: &str| Event::Playlists {
+            playlists: vec![PlaylistView {
+                name: name.into(),
+                songs: vec![],
+            }],
+        };
+        m.apply(lists("old"));
+        m.sent(&Command::PlaylistRename {
+            name: "old".into(),
+            to: "new".into(),
+        });
+        m.apply(lists("new"));
+        assert_eq!(m.renamed.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_finished_import_is_summed_up() {
+        let mut m = Model::default();
+        let import = |finished| {
+            Event::Import(ImportView {
+                name: "mix".into(),
+                done: 3,
+                total: 3,
+                added: 1,
+                skipped: 1,
+                failed: 1,
+                finished,
+            })
+        };
+        m.apply(import(false));
+        assert!(m.import.is_some() && m.notice.is_none());
+        m.apply(import(true));
+        assert!(m.import.is_none());
+        assert_eq!(
+            m.notice.as_deref(),
+            Some("Imported 1 song into mix, 1 already there, 1 not found")
+        );
     }
 }

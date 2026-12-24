@@ -1,11 +1,15 @@
 // The GUI protocol: one JSON command per line in, one JSON event per line out.
+import fs from "fs";
 import type { Covers } from "./covers";
 import { cleanTitle, parseLink } from "./links";
 import { LyricsCandidate, LyricsClient, parseLrc } from "./lyrics";
 import { Player, PlayerState } from "./player";
-import type { Playlist } from "./playlist";
-import { Queue, type ItemState, type QueueItem } from "./queue";
-import type { Settings } from "./settings";
+import { parseSongList, type ISong, type Playlist } from "./playlist";
+import { Queue, type ItemState, type QueueItem, type Radio, type RepeatMode } from "./queue";
+import type { Track } from "./fetcher";
+import type { History } from "./history";
+import type { Plays } from "./plays";
+import type { Settings, SettingsData } from "./settings";
 import type { SearchResult } from "./sources/types";
 
 type ItemView = { label: string; state: ItemState; link: string | null };
@@ -17,14 +21,22 @@ type LyricsEvent = { event: "lyrics" } & (
     | { status: "ready"; title: string; artist: string; lines: { time: number | null; text: string }[] });
 export type EngineEvent =
     | { event: "state"; playback: "idle" | "paused" | "playing"; current: (ItemView & { title: string; artist: string | null }) | null;
-        position: number; duration: number | null; volume: number; upcoming: ItemView[] }
+        position: number; duration: number | null; volume: number; upcoming: ItemView[];
+        repeat: RepeatMode; shuffle: boolean; canNext: boolean }
     | { event: "playlists"; playlists: { name: string; songs: { name: string; link: string | null }[] }[] }
     | { event: "cover"; link: string; path: string } // a local image for every song with that link
     | LyricsEvent
+    | { event: "library"; kind: LibraryKind; songs: { id: string; name: string; artist: string | null; link: string | null }[] }
+    | { event: "import"; name: string; done: number; total: number; added: number; skipped: number; failed: number; finished: boolean }
+    | ({ event: "settings" } & SettingsData)
     | { event: "results"; query: string; results: ResultView[] }
     | { event: "error"; message: string; query?: string }; // query: the search that failed
 
-export type EnginePlayer = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "lookup" | "currentTrack" | "play_pause" | "seek" | "volume" | "position" | "duration" | "state">;
+// The lists the app keeps itself; they look like playlists but cannot be edited.
+export type LibraryKind = "history" | "most" | "offline";
+const MOST_PLAYED_MAX = 50;
+
+export type EnginePlayer = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "lookup" | "currentTrack" | "play_pause" | "seek" | "volume" | "position" | "duration" | "state" | "cachedTracks">;
 
 interface Deps {
     player: EnginePlayer;
@@ -33,7 +45,13 @@ interface Deps {
     search: (query: string) => Promise<SearchResult[]>;
     covers: Pick<Covers, "want">;
     send: (e: EngineEvent) => void;
-    settings?: Pick<Settings, "set">; // keeps the volume for the next launch
+    settings?: Pick<Settings, "set" | "snapshot">;
+    history?: Pick<History, "add" | "list">; // songs radio must not repeat
+    related?: Radio["related"]; // what radio continues with
+    plays?: Pick<Plays, "list" | "start" | "tick">;
+    queueFile?: string; // the queue is saved there and restored from it
+    youtubePlaylist?: (url: string) => Promise<ISong[]>;
+    rng?: () => number;
 }
 
 // shortcut: covers of the next songs only, later ones are asked for as the queue moves up
@@ -77,9 +95,14 @@ function index(value: unknown, length: number): number {
     return i;
 }
 
-export function createEngine({ player, playlists, search, lyrics, covers, send, settings }: Deps) {
+export function createEngine({ player, playlists, search, lyrics, covers, send, settings, history, related, plays, queueFile, youtubePlaylist, rng = Math.random }: Deps) {
     const fail = (message: string) => send({ event: "error", message });
     const view = (item: QueueItem): ItemView => ({ label: item.label, state: item.state, link: item.link ?? item.track?.webUrl ?? null });
+
+    // what Queue.next() accepts
+    function canNext(): boolean {
+        return !!(queue.upcoming.length || (queue.current && (queue.repeat === "all" || (queue.radio?.on() && queue.current.track))));
+    }
 
     function publish() {
         const item = queue.current;
@@ -92,6 +115,9 @@ export function createEngine({ player, playlists, search, lyrics, covers, send, 
             duration: player.duration ?? null,
             volume: player.volume,
             upcoming: queue.upcoming.map(view),
+            repeat: queue.repeat,
+            shuffle: queue.shuffle,
+            canNext: canNext(),
         });
         for (const shown of [queue.current, ...queue.upcoming.slice(0, QUEUE_COVERS)]) if (shown) covers.want(view(shown).link);
         followSong();
@@ -124,7 +150,108 @@ export function createEngine({ player, playlists, search, lyrics, covers, send, 
         followSong();
     }
 
-    const queue = new Queue(player, publish, fail);
+    const queue = new Queue(player, publish, fail, rng, queueFile);
+    let libraryShown: LibraryKind | undefined; // sent again as songs play
+    queue.onPlayed = (track) => {
+        history?.add(track);
+        plays?.start(track);
+        if (libraryShown) sendLibrary(libraryShown);
+    };
+    if (settings && history && related) queue.radio = { on: () => settings.snapshot().radio, related, heard: () => history.list() };
+
+    const NUMBERS = ["cacheSizeMb", "cacheAgeDays", "streamTtlHours"] as const;
+    const TOGGLES = ["progressive", "radio"] as const;
+
+    function changeSetting(key: unknown, value: unknown) {
+        const number = NUMBERS.find((k) => k === key);
+        const toggle = TOGGLES.find((k) => k === key);
+        if (number) {
+            const n = num(value, "value");
+            if (!Number.isInteger(n) || n < 0) throw new Error(`"value" must be a whole number, 0 or more`);
+            settings?.set(number, n);
+        } else if (toggle) {
+            if (typeof value !== "boolean") throw new Error(`"value" must be true or false`);
+            settings?.set(toggle, value);
+        } else throw new Error(`Unknown setting: ${key}`);
+    }
+
+    function sendSettings() {
+        if (settings) send({ event: "settings", ...settings.snapshot() });
+    }
+
+    function libraryKind(value: unknown): LibraryKind {
+        if (value !== "history" && value !== "most" && value !== "offline") throw new Error(`Unknown list: ${value}`);
+        return value;
+    }
+
+    function libraryTracks(kind: LibraryKind): readonly Track[] {
+        if (kind === "history") return history?.list() ?? [];
+        if (kind === "most") return plays?.list().slice(0, MOST_PLAYED_MAX) ?? [];
+        return player.cachedTracks();
+    }
+
+    function sendLibrary(kind: LibraryKind) {
+        const songs = libraryTracks(kind).map((t) => ({ id: t.id, name: t.title, artist: t.artist ?? null, link: t.webUrl ?? null }));
+        send({ event: "library", kind, songs });
+        for (const song of songs) covers.want(song.link);
+    }
+
+    /** One song (`id`), or the whole list. Offline plays on from the chosen song, as in the terminal. */
+    function playLibrary(kind: LibraryKind, id: unknown, shuffle: unknown) {
+        const tracks = [...libraryTracks(kind)];
+        if (id != null) {
+            const at = tracks.findIndex((t) => t.id === id);
+            if (at < 0) throw new Error("That song is no longer in the list");
+            if (kind === "offline") queue.playCached(tracks.slice(at));
+            else queue.playNow(tracks[at].title, undefined, tracks[at]);
+            return;
+        }
+        if (!tracks.length) throw new Error("There are no songs in that list yet");
+        if (shuffle === true) {
+            for (let i = tracks.length - 1; i > 0; i--) {
+                const j = Math.floor(rng() * (i + 1));
+                [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+            }
+        }
+        queue.playCached(tracks);
+    }
+
+    let importing = false;
+    /** `from` is a YouTube playlist link or a text file with one song per line. */
+    async function importSongs(name: string, from: string) {
+        if (importing) throw new Error("An import is already running");
+        importing = true;
+        const progress = { done: 0, total: 0, added: 0, skipped: 0, failed: 0 };
+        const report = (finished: boolean) => send({ event: "import", name, ...progress, finished });
+        try {
+            report(false);
+            const link = parseLink(from);
+            if (link && !link.playlist) throw new Error("Not a YouTube playlist link");
+            const songs: (string | ISong)[] = link?.playlist
+                ? await youtubePlaylist?.(link.playlist) ?? []
+                : parseSongList(fs.readFileSync(from, "utf-8"));
+            if (!songs.length) throw new Error(link ? "No videos in that playlist" : "No songs in that file");
+            progress.total = songs.length;
+            for (const song of songs) {
+                // one job per song, so other playlist commands get their turn during a long import
+                const gone = await playlistJob(async () => {
+                    if (!playlists.ListPlaylists().includes(name.normalize("NFC"))) return true; // deleted or renamed meanwhile
+                    const result = await playlists.ImportSongs(name, [song]);
+                    progress.added += result.added;
+                    progress.skipped += result.skipped;
+                    progress.failed += result.failed.length;
+                    progress.done++;
+                    if (result.added) sendPlaylists();
+                    report(false);
+                    return false;
+                });
+                if (gone) break;
+            }
+        } finally {
+            importing = false;
+            report(true);
+        }
+    }
 
     function sendPlaylists() {
         const lists = playlists.ListPlaylists().map((name) => {
@@ -183,7 +310,7 @@ export function createEngine({ player, playlists, search, lyrics, covers, send, 
             return;
         }
         if (cmd === "playlist.play") {
-            const [first, ...rest] = playlists.GetSongs(name);
+            const [first, ...rest] = c.shuffle === true ? playlists.Shuffled(name, rng) : playlists.GetSongs(name);
             if (!first) throw new Error(`Playlist "${name}" is empty`);
             queue.clear();
             queue.playNow(first.name, first.link);
@@ -197,6 +324,11 @@ export function createEngine({ player, playlists, search, lyrics, covers, send, 
         } else if (cmd === "playlist.add") {
             const link = c.link == null ? undefined : text(c.link, "link");
             if (!await playlists.AddSong(name, text(c.song, "song"), link)) throw new Error(`Already in "${name}"`);
+        } else if (cmd === "playlist.rename") {
+            const to = text(c.to, "to");
+            if (!playlists.RenamePlaylist(name, to)) throw new Error(`Playlist "${to}" already exists`);
+        } else if (cmd === "playlist.move") {
+            if (!playlists.MoveSong(name, num(c.from, "from"), num(c.to, "to"))) throw new Error("No song at that position");
         } else if (cmd === "playlist.removeSong") {
             playlists.RemoveSong(name, index(c.index, playlists.GetSongs(name).length));
         } else throw new Error(`Unknown command: ${cmd}`);
@@ -209,7 +341,14 @@ export function createEngine({ player, playlists, search, lyrics, covers, send, 
         else if (cmd === "enqueue") queue.add(text(c.query, "query"), songLink(c.link));
         else if (cmd === "search") await sendResults(text(c.query, "query"));
         else if (cmd === "lyrics") showLyrics(c.open);
+        else if (cmd === "settings") sendSettings();
+        else if (cmd === "settings.set") { changeSetting(c.key, c.value); sendSettings(); publish(); }
         else if (cmd === "toggle") { player.play_pause(); publish(); }
+        else if (cmd === "repeat") queue.cycleRepeat();
+        else if (cmd === "shuffle") queue.toggleShuffle();
+        else if (cmd === "library") sendLibrary(libraryShown = libraryKind(c.kind));
+        else if (cmd === "library.play") playLibrary(libraryKind(c.kind), c.id, c.shuffle);
+        else if (cmd === "playlist.import") await importSongs(text(c.name, "name"), text(c.from, "from"));
         else if (cmd === "next") { if (!queue.next()) throw new Error("Nothing queued after this song"); }
         else if (cmd === "seek") { player.seek(num(c.seconds, "seconds")); publish(); }
         else if (cmd === "volume") {
@@ -233,5 +372,10 @@ export function createEngine({ player, playlists, search, lyrics, covers, send, 
         }
     }
 
-    return { handle, publish };
+    /** Call about once a second: counts what is listened to, for Most played. */
+    function tick() {
+        plays?.tick(queue.current?.track?.id, player.position, player.duration);
+    }
+
+    return { handle, publish, tick };
 }

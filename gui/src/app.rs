@@ -3,8 +3,7 @@
 use crate::cover::record;
 use crate::engine::Engine;
 use crate::model::{self, Model};
-use crate::playlist_view::sidebar_width;
-use crate::protocol::{Command, Event, Playback};
+use crate::protocol::{Command, Event, LibraryKind, Playback};
 use crate::theme::display_font;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui_kit::component::{
@@ -13,15 +12,38 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
+    resizable::{ResizableState, h_resizable, resizable_panel},
     slider::{SliderEvent, SliderState},
     v_flex,
 };
 use gpui_kit::{
     AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, Styled, Task, Window,
+    IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, Styled, Task, Window,
     assets::IconName, div, prelude::FluentBuilder, px, retain_all,
 };
 use std::time::Duration;
+
+/// What the sidebar's name field is for.
+#[derive(Clone, PartialEq)]
+pub enum Naming {
+    New,
+    /// The playlist getting a new name.
+    Rename(String),
+    /// The playlist a YouTube playlist is imported into.
+    Link(String),
+}
+
+/// The narrowest a side bar gets.
+const MIN_BAR: f32 = 192.;
+
+/// How wide a side bar starts.
+fn default_bar(window: &Window) -> Pixels {
+    if window.viewport_size().width < px(800.) {
+        px(MIN_BAR)
+    } else {
+        px(256.)
+    }
+}
 
 /// Long enough to read two short sentences.
 const ERROR_TIME: Duration = Duration::from_secs(8);
@@ -33,6 +55,13 @@ pub struct App {
     /// Focus when no control has it, so Space reaches the window.
     pub focus: FocusHandle,
     pub new_playlist: Entity<InputState>,
+    pub setting_inputs: [Entity<InputState>; 3],
+    /// Set while the name field shows.
+    pub naming: Option<Naming>,
+    /// The built-in list whose songs the sidebar shows.
+    pub open_library: Option<LibraryKind>,
+    /// The widths of the side bars, as dragged.
+    pub panes: Entity<ResizableState>,
     /// The playlist whose songs the sidebar shows.
     pub open_playlist: Option<String>,
     pub seek: Entity<SliderState>,
@@ -57,6 +86,10 @@ impl App {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search for a song…"));
         let new_playlist = cx.new(|cx| InputState::new(window, cx).placeholder("New playlist…"));
+        let setting_inputs = Self::setting_fields(window, cx);
+        let panes = cx.new(|_| ResizableState::default());
+        // The title bar and the sleeve follow the widths while they are dragged.
+        cx.observe(&panes, |_, _, cx| cx.notify()).detach();
         let seek = cx.new(|_| SliderState::new());
         let volume = cx.new(|_| SliderState::new().max(100.));
 
@@ -69,9 +102,9 @@ impl App {
             }
         })
         .detach();
-        cx.subscribe_in(&new_playlist, window, |app, _, e: &InputEvent, _, cx| {
+        cx.subscribe_in(&new_playlist, window, |app, _, e: &InputEvent, window, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) {
-                app.create_playlist(cx);
+                app.submit_name(window, cx);
             }
         })
         .detach();
@@ -86,10 +119,10 @@ impl App {
         .detach();
         cx.subscribe(&volume, |app, _, e: &SliderEvent, cx| {
             app.changing_volume = matches!(e, SliderEvent::Change(_));
-            if let SliderEvent::Release(v) = e {
-                let value = v.end() as f64;
-                app.send(Command::Volume { value }, cx);
-            }
+            // Sent while dragging too, so the volume is heard as it moves.
+            let (SliderEvent::Change(v) | SliderEvent::Release(v)) = e;
+            let value = v.end() as f64;
+            app.send(Command::Volume { value }, cx);
         })
         .detach();
 
@@ -137,6 +170,10 @@ impl App {
             search,
             focus: cx.focus_handle(),
             new_playlist,
+            setting_inputs,
+            naming: None,
+            open_library: None,
+            panes,
             open_playlist: None,
             seek,
             volume,
@@ -165,8 +202,12 @@ impl App {
             _ => None,
         };
         let new_lyrics = matches!(event, Event::Lyrics(_));
+        let new_settings = matches!(event, Event::Settings(_));
         if self.model.apply(event) {
             self.send(Command::Playlists, cx);
+        }
+        if new_settings {
+            self.fill_settings(window, cx);
         }
         if new_lyrics {
             self.lyrics_follow = true;
@@ -177,8 +218,11 @@ impl App {
         if let Some(name) = self.model.created.take()
             && model::query(&self.new_playlist.read(cx).value()) == Some(name)
         {
-            self.new_playlist
-                .update(cx, |s, cx| s.set_value("", window, cx));
+            self.name_playlist(None, window, cx);
+        }
+        if let Some(name) = self.model.renamed.take() {
+            self.open_playlist = Some(name.clone());
+            self.send(Command::PlaylistCovers { name }, cx);
         }
         if let Some(query) = found
             && model::query(&self.search.read(cx).value()) == Some(query)
@@ -217,6 +261,14 @@ impl App {
         }
     }
 
+    /// The width of a side bar: 0 is the left one, 2 the right one.
+    pub fn bar_width(&self, index: usize, window: &Window, cx: &Context<Self>) -> Pixels {
+        let dragged = self.panes.read(cx).sizes().get(index).copied();
+        dragged
+            .filter(|width| *width >= px(MIN_BAR))
+            .unwrap_or_else(|| default_bar(window))
+    }
+
     pub fn playback(&self) -> Playback {
         self.model
             .state
@@ -224,19 +276,83 @@ impl App {
             .map_or(Playback::Idle, |s| s.playback)
     }
 
-    pub fn create_playlist(&mut self, cx: &mut Context<Self>) {
+    /// Shows the name field for that purpose with the cursor in it, or puts it away.
+    pub fn name_playlist(
+        &mut self,
+        naming: Option<Naming>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (value, placeholder) = match &naming {
+            Some(Naming::Rename(old)) => (old.clone(), "New name…"),
+            Some(Naming::Link(_)) => (String::new(), "YouTube playlist link…"),
+            _ => (String::new(), "New playlist…"),
+        };
+        let on = naming.is_some();
+        self.naming = naming;
+        self.new_playlist.update(cx, |s, cx| {
+            s.set_placeholder(placeholder, window, cx);
+            s.set_value(value, window, cx);
+            if on {
+                s.focus(window, cx);
+            }
+        });
+        if !on && !self.search.read(cx).focus_handle(cx).is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn submit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.closed || self.model.creating.is_some() {
             return;
         }
-        let Some(name) = model::query(&self.new_playlist.read(cx).value()) else {
+        let Some(text) = model::query(&self.new_playlist.read(cx).value()) else {
             return;
         };
-        self.send(Command::PlaylistCreate { name }, cx);
+        match self.naming.clone() {
+            Some(Naming::New) => self.send(Command::PlaylistCreate { name: text }, cx),
+            Some(Naming::Rename(name)) if name == text => self.name_playlist(None, window, cx),
+            Some(Naming::Rename(name)) => {
+                self.send(Command::PlaylistRename { name, to: text }, cx)
+            }
+            Some(Naming::Link(name)) => {
+                self.send(Command::PlaylistImport { name, from: text }, cx);
+                self.name_playlist(None, window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// Asks for a text file with one song per line.
+    pub fn import_file(&mut self, name: String, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |app, cx| {
+            // Cancelling the dialog ends here.
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(from) = paths.first().map(|p| p.to_string_lossy().into_owned()) else {
+                return;
+            };
+            // Fails only when the window is gone.
+            let _ = app.update(cx, |app, cx| {
+                app.send(Command::PlaylistImport { name, from }, cx)
+            });
+        })
+        .detach();
     }
 
     /// Leaves the search results, or else the lyrics.
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.browsing() {
+        if self.model.settings_open {
+            self.model.settings_open = false;
+        } else if self.model.browsing() {
             self.model.close_search();
         } else {
             self.send(Command::Lyrics { open: false }, cx);
@@ -258,7 +374,16 @@ impl App {
     /// Escape goes back. Space plays and pauses, unless it is being typed or a focused control uses it.
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &e.keystroke;
-        if key.key == "escape" && (self.model.browsing() || self.model.lyrics_shown()) {
+        if key.key == "escape"
+            && self.naming.is_some()
+            && self.new_playlist.read(cx).focus_handle(cx).is_focused(window)
+        {
+            cx.stop_propagation();
+            self.name_playlist(None, window, cx);
+            return;
+        }
+        if key.key == "escape" && (self.model.settings_open || self.model.browsing() || self.model.lyrics_shown())
+        {
             cx.stop_propagation();
             self.go_back(window, cx);
             return;
@@ -318,7 +443,7 @@ impl Render for App {
                     .pr_6()
                     .child(
                         h_flex()
-                            .map(|el| sidebar_width(el, window))
+                            .w(self.bar_width(0, window, cx))
                             .flex_shrink_0()
                             .px_4()
                             .gap_2()
@@ -349,6 +474,18 @@ impl Render for App {
                                     .on_click(
                                         cx.listener(|app, _, window, cx| app.submit(window, cx)),
                                     ),
+                            )
+                            .child(
+                                Button::new("settings")
+                                    .large()
+                                    .h_11()
+                                    .icon(Icon::new(IconName::Settings))
+                                    .tooltip("Settings")
+                                    .accessibility_label("Settings")
+                                    .disabled(closed)
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.toggle_settings(window, cx)
+                                    })),
                             ),
                     ),
             )
@@ -358,15 +495,20 @@ impl Render for App {
                         .banner(),
                 )
             })
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(self.playlist_view(window, cx))
-                    .child(
+            .child({
+                // Each side bar stops at three eighths, so the middle keeps a quarter.
+                let width = window.viewport_size().width;
+                let range = px(MIN_BAR)..width * 0.375;
+                let bar = || {
+                    resizable_panel()
+                        .size(default_bar(window))
+                        .size_range(range.clone())
+                        .fixed()
+                };
+                let right = !self.model.empty();
+                let main =
                         v_flex()
-                            .flex_1()
+                            .size_full()
                             .min_w_0()
                             .min_h_0()
                             .relative()
@@ -376,17 +518,23 @@ impl Render for App {
                             } else if self.model.browsing() {
                                 "covers-results"
                             } else {
-                                "covers-now"
+                                "covers-home"
                             }))
                             .map(|el| {
+                                if self.model.settings_open {
+                                    return el.child(self.settings_view(cx));
+                                }
                                 if self.model.browsing() {
                                     return el.child(self.results_view(cx));
                                 }
                                 if let Some(lyrics) = &self.model.lyrics {
                                     return el.child(self.lyrics_view(lyrics, cx));
                                 }
-                                el.child(self.now_playing(window, cx))
-                                    .when(!self.model.empty(), |el| el.child(self.queue_view(cx)))
+                                if self.model.empty() {
+                                    el.child(self.now_playing(window, cx))
+                                } else {
+                                    el.child(self.home_view(cx))
+                                }
                             })
                             // Floats over the queue, so it never moves the layout.
                             .when_some(self.model.error.clone(), |el, message| {
@@ -415,9 +563,16 @@ impl Render for App {
                                                 ),
                                         ),
                                 )
-                            }),
-                    ),
-            )
+                            });
+                div().flex_1().min_h_0().child(
+                    h_resizable("panes")
+                        .with_state(&self.panes)
+                        .child(bar().child(self.playlist_view(cx)))
+                        .child(resizable_panel().child(main))
+                        // Added only with something to show: a hidden panel comes back at its minimum width.
+                        .when(right, |el| el.child(bar().child(self.side_bar(window, cx)))),
+                )
+            })
             .child(self.player_bar(cx))
     }
 }

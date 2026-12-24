@@ -2,12 +2,14 @@
 
 use crate::app::App;
 use crate::cover::thumb;
+use crate::library_view::{add_to_playlist, more_button};
 use crate::model::{clean_title, format_time};
 use crate::protocol::{Command, SearchResult};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
+    menu::DropdownMenu,
     spinner::Spinner,
     v_flex,
 };
@@ -102,6 +104,8 @@ impl App {
             (Icon::new(IconName::Plus), "Add to queue")
         };
         let (play, enqueue) = (song.clone(), song.clone());
+        let app = cx.entity().downgrade();
+        let (name, link) = (song.title.clone(), song.link.clone());
 
         h_flex()
             .flex_shrink_0()
@@ -168,6 +172,13 @@ impl App {
                         let (query, link) = (enqueue.title.clone(), enqueue.link.clone());
                         app.send(Command::Enqueue { query, link }, cx);
                     })),
+            )
+            .child(
+                more_button(("result-more", index), "Add to playlist")
+                    .disabled(closed)
+                    .dropdown_menu(move |menu, _, cx| {
+                        add_to_playlist(menu, &app, &name, Some(&link), cx)
+                    }),
             )
             .into_any_element()
     }

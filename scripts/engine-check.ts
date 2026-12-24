@@ -43,6 +43,7 @@ function fake(): EnginePlayer {
             return { id: "x", title: "Linked\nsong", artist: "Someone", durationSec: 61, webUrl: url };
         },
         get currentTrack(): Track | undefined { return current; },
+        cachedTracks: (): Track[] => [{ id: "one", title: "Apple" }, { id: "two", title: "Banana", artist: "Band" }],
     };
     return player;
 }
@@ -77,7 +78,12 @@ async function main() {
     } });
     let wanted: string[] = [];
     const covers = { want: (link?: string | null) => { if (link && !wanted.includes(link)) wanted.push(link); } };
-    const engine = createEngine({ player, playlists, search, lyrics, covers, send: (e) => events.push(e), settings: { set: (_k, v) => { savedVolume = v; } } });
+    const saved = { cacheSizeMb: 500, cacheAgeDays: 30, streamTtlHours: 1, progressive: false, volume: 100, radio: false };
+    const settings = {
+        set: (k: string, v: unknown) => { Object.assign(saved, { [k]: v }); if (k === "volume") savedVolume = v as number; },
+        snapshot: () => ({ ...saved }),
+    };
+    const engine = createEngine({ player, playlists, search, lyrics, covers, send: (e) => events.push(e), settings });
 
     const run = async (command: object | string) => {
         events.length = 0;
@@ -88,6 +94,16 @@ async function main() {
     const errors = () => events.filter((e) => e.event === "error").map((e) => (e as { message: string }).message);
     const lists = () => (events.filter((e) => e.event === "playlists").at(-1) as Extract<EngineEvent, { event: "playlists" }>).playlists;
 
+    await run({ cmd: "settings.set", key: "radio", value: true });
+    await run({ cmd: "settings.set", key: "cacheSizeMb", value: 0 });
+    assert.deepStrictEqual(events.filter((e) => e.event === "settings"), [{ event: "settings", ...saved }]);
+    assert.deepStrictEqual([saved.radio, saved.cacheSizeMb], [true, 0]);
+    for (const [key, value] of [["cacheSizeMb", -1], ["cacheAgeDays", 1.5], ["radio", "yes"], ["volume", 1], ["nope", 1]]) {
+        await run({ cmd: "settings.set", key, value });
+        assert.strictEqual(errors().length, 1, `set ${key}`);
+    }
+
+    await run({ cmd: "settings.set", key: "radio", value: false });
     await run({ cmd: "play", query: "song a" });
     assert.strictEqual(state().current!.label, "song a");
     assert.strictEqual(state().current!.title, "song a");
@@ -264,6 +280,42 @@ async function main() {
     assert.deepStrictEqual(lists(), []);
 
     await entryPoint(dir);
+    // repeat, shuffle, and the lists the app keeps itself
+    await run({ cmd: "repeat" });
+    assert.strictEqual(state().repeat, "all");
+    await run({ cmd: "shuffle" });
+    assert.strictEqual(state().shuffle, true);
+    await run({ cmd: "shuffle" });
+    const library = () => ((events as EngineEvent[]).filter((e) => e.event === "library").at(-1) as Extract<EngineEvent, { event: "library" }>).songs;
+    await run({ cmd: "library", kind: "offline" });
+    assert.deepStrictEqual(library().map((s) => [s.name, s.artist]), [["Apple", null], ["Banana", "Band"]]);
+    await run({ cmd: "library.play", kind: "offline", id: "two" });
+    assert.strictEqual(state().current!.title, "Banana");
+    await run({ cmd: "library.play", kind: "offline" });
+    assert.strictEqual(state().current!.title, "Apple");
+    assert.deepStrictEqual(state().upcoming.map((i) => i.label), ["Banana"]);
+    for (const bad of [{ cmd: "library", kind: "nope" }, { cmd: "library.play", kind: "history" }, { cmd: "library.play", kind: "offline", id: "gone" }]) {
+        await run(bad);
+        assert.strictEqual(errors().length, 1, JSON.stringify(bad));
+    }
+
+    // rename, move and import
+    await run({ cmd: "playlist.create", name: "old" });
+    const file = path.join(dir, "songs.txt");
+    fs.writeFileSync(file, "# comment\nalpha\nbeta\nAlpha\n");
+    await run({ cmd: "playlist.import", name: "old", from: file });
+    await sleep(200);
+    assert.deepStrictEqual((events as EngineEvent[]).filter((e) => e.event === "import").at(-1),
+        { event: "import", name: "old", done: 2, total: 2, added: 2, skipped: 0, failed: 0, finished: true });
+    await run({ cmd: "playlist.move", name: "old", from: 1, to: 0 });
+    assert.deepStrictEqual(lists().find((l) => l.name === "old")!.songs.map((s) => s.name), ["beta", "alpha"]);
+    await run({ cmd: "playlist.move", name: "old", from: 0, to: 9 });
+    assert.strictEqual(errors().length, 1);
+    await run({ cmd: "playlist.rename", name: "old", to: "new" });
+    assert.ok(lists().some((l) => l.name === "new") && !lists().some((l) => l.name === "old"));
+    await run({ cmd: "playlist.import", name: "new", from: "https://www.youtube.com/watch?v=aaaaaaaaaaa" });
+    assert.strictEqual(errors().length, 1, "a song link is not a playlist");
+
     fs.rmSync(dir, { recursive: true, force: true });
     console.log("engine-check ok");
     process.exit(0);

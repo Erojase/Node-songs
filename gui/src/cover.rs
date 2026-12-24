@@ -65,6 +65,11 @@ pub fn open_width(size: Pixels) -> Pixels {
     size * (1. + OUT)
 }
 
+/// The sleeve size whose open width is `width`.
+pub fn sleeve_in(width: Pixels) -> Pixels {
+    width * (1. / (1. + OUT))
+}
+
 /// The large cover, with its record out of the sleeve or only peeking.
 pub fn sleeve(path: Option<&Arc<Path>>, size: Pixels, out: bool, cx: &App) -> impl IntoElement {
     let shown = if out { OUT } else { PEEK };

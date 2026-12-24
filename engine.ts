@@ -3,17 +3,22 @@
 console.log = console.info = console.debug = console.error;
 
 import fs from "fs";
+import path from "path";
 import { createInterface } from "readline";
 import { Covers } from "./covers";
 import { createEngine, type EngineEvent } from "./engine-core";
 import { Fetcher } from "./fetcher";
+import { History } from "./history";
 import { LyricsClient } from "./lyrics";
 import { mpvBin } from "./mpv";
 import { startNowPlaying } from "./platform/nowplaying";
+import { dataDir } from "./paths";
 import { Player, PlayerState } from "./player";
+import { Plays } from "./plays";
 import { Playlist } from "./playlist";
 import { Settings } from "./settings";
 import { searchYoutube } from "./sources";
+import { youtubePlaylist, youtubeRelated } from "./sources/youtube-ytdlp";
 
 function main() {
     if (!fs.existsSync(mpvBin())) {
@@ -40,12 +45,18 @@ function main() {
         lyrics: new LyricsClient(),
         send,
         settings,
+        history: new History(),
+        related: youtubeRelated,
+        plays: new Plays(),
+        queueFile: path.join(dataDir, "temp", "queue.json"),
+        youtubePlaylist,
     });
 
     createInterface({ input: process.stdin })
         .on("line", (line) => void engine.handle(line))
         .on("close", () => process.exit(0));
     setInterval(() => { if (player.state === PlayerState.Playing) engine.publish(); }, 250);
+    setInterval(() => engine.tick(), 1000);
     engine.publish();
 }
 

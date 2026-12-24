@@ -20,6 +20,7 @@ impl App {
             return self.go_back(window, cx);
         }
         self.model.close_search();
+        self.model.settings_open = false;
         self.send(Command::Lyrics { open: true }, cx);
         // The view takes the focus, so Space plays and the arrow keys scroll.
         self.focus.focus(window, cx);
@@ -147,8 +148,18 @@ impl App {
                                 .font_weight(FontWeight::MEDIUM)
                                 .children(lines.iter().enumerate().map(|(index, line)| {
                                     div()
+                                        .id(("lyric", index))
                                         .flex_shrink_0()
                                         .py_1()
+                                        .when_some(line.time, |el, seconds| {
+                                            el.cursor_pointer()
+                                                .hover(|s| s.text_color(accent))
+                                                .on_click(cx.listener(move |app, _, window, cx| {
+                                                    app.lyrics_follow = true;
+                                                    app.send(Command::Seek { seconds }, cx);
+                                                    app.keep_focus(window, cx);
+                                                }))
+                                        })
                                         .when(timed, |el| {
                                             el.text_color(if self.lyric_line == Some(index) {
                                                 accent

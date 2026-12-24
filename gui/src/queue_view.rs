@@ -27,7 +27,7 @@ impl App {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px_6()
+            .px_2()
             .pb_4()
             .gap_1()
             .child(
@@ -58,6 +58,7 @@ impl App {
                         cx.listener(move |app, _, _, cx| app.send(Command::Remove { index }, cx)),
                     );
                 let cover = thumb(self.model.cover(item.link.as_deref()), cx);
+                let remove = remove.ghost().small().icon(Icon::new(IconName::X));
                 song_row(cover, &item.label, status, remove, row_bg)
             }))
     }
@@ -68,7 +69,7 @@ pub fn song_row(
     cover: Div,
     title: &str,
     status: Option<(&'static str, Hsla)>,
-    remove: Button,
+    action: impl IntoElement,
     background: Hsla,
 ) -> impl IntoElement {
     h_flex()
@@ -86,5 +87,5 @@ pub fn song_row(
                 .child(clean_title(title)),
         )
         .children(status.map(|(text, color)| div().text_sm().text_color(color).child(text)))
-        .child(remove.ghost().small().icon(Icon::new(IconName::X)))
+        .child(action)
 }

@@ -5,6 +5,7 @@ use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
 mod app;
 mod cover;
 mod engine;
+mod library_view;
 mod lyrics_view;
 mod model;
 mod now_playing;
@@ -13,6 +14,7 @@ mod playlist_view;
 mod protocol;
 mod queue_view;
 mod results_view;
+mod settings_view;
 mod theme;
 
 fn main() {

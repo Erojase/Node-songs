@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::model::format_time;
-use crate::protocol::{Command, Playback};
+use crate::protocol::{Command, Playback, Repeat};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Selectable,
     button::{Button, ButtonVariants},
@@ -20,7 +20,15 @@ impl App {
         let closed = self.model.closed;
         let state = self.model.state.as_ref();
         let duration = state.and_then(|s| s.duration);
-        let has_next = state.is_some_and(|s| !s.upcoming.is_empty());
+        let has_next = state.is_some_and(|s| s.can_next);
+        let shuffle = state.is_some_and(|s| s.shuffle);
+        let repeat = state.map_or(Repeat::Off, |s| s.repeat);
+        let shuffle_tip = if shuffle { "Shuffle: on" } else { "Shuffle: off" };
+        let (repeat_icon, repeat_tip) = match repeat {
+            Repeat::Off => (IconName::Repeat, "Repeat: off"),
+            Repeat::All => (IconName::Repeat, "Repeat: all"),
+            Repeat::One => (IconName::Repeat1, "Repeat: one"),
+        };
         let position = if self.seeking {
             self.seek.read(cx).value().end() as f64
         } else {
@@ -41,6 +49,16 @@ impl App {
             .bg(panel)
             .text_sm()
             .text_color(muted)
+            .child(
+                Button::new("shuffle")
+                    .ghost()
+                    .icon(Icon::new(IconName::Shuffle))
+                    .selected(shuffle)
+                    .tooltip(shuffle_tip)
+                    .accessibility_label(shuffle_tip)
+                    .disabled(closed)
+                    .on_click(cx.listener(|app, _, _, cx| app.send(Command::Shuffle, cx))),
+            )
             .child(
                 Button::new("toggle")
                     .primary()
@@ -65,6 +83,16 @@ impl App {
                     .accessibility_label("Next song")
                     .disabled(closed || !has_next)
                     .on_click(cx.listener(|app, _, _, cx| app.send(Command::Next, cx))),
+            )
+            .child(
+                Button::new("repeat")
+                    .ghost()
+                    .icon(Icon::new(repeat_icon))
+                    .selected(repeat != Repeat::Off)
+                    .tooltip(repeat_tip)
+                    .accessibility_label(repeat_tip)
+                    .disabled(closed)
+                    .on_click(cx.listener(|app, _, _, cx| app.send(Command::Repeat, cx))),
             )
             .child(h_flex().w_11().justify_end().child(format_time(position)))
             .child(

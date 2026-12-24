@@ -33,7 +33,7 @@ export class YtDlpYoutubeSource implements Source {
     readonly name = 'yt-dlp';
 
     /** Up to `limit` videos for a query, without extracting any of them. */
-    async searchMany(query: string, limit = 10): Promise<SearchResult[]> {
+    async searchMany(query: string, limit = 15): Promise<SearchResult[]> {
         const out = await runYtDlp([
             `ytsearch${limit}:${query}`, '--flat-playlist', '--no-warnings', '--no-cache-dir',
             '-O', '%(id)s\t%(title)s\t%(channel,uploader)s\t%(duration)s'

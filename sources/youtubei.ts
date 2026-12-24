@@ -36,7 +36,7 @@ export class YoutubeiSource implements Source {
     }
 
     /** Up to `limit` videos for a query. One search request, no stream extraction. */
-    async searchMany(query: string, limit = 10): Promise<SearchResult[]> {
+    async searchMany(query: string, limit = 15): Promise<SearchResult[]> {
         const yt = await withTimeout(this.init(), 8000, this.name);
         const res = await withTimeout<Yt>(yt.search(query, { type: 'video' }), 8000, this.name);
         return (res.results ?? []).filter((r: Yt) => r.type === 'Video').slice(0, limit).map((v: Yt): SearchResult => ({
