@@ -66,6 +66,12 @@ async function main() {
 
     await run({ cmd: "play", query: "bad song" });
     assert.ok(errors().some((m) => m.includes("bad song")));
+    // the first song never stopped, so it is still the current one and can be paused
+    assert.strictEqual(state().current?.title, "song a");
+    assert.strictEqual(state().playback, "playing");
+    await run({ cmd: "toggle" });
+    assert.strictEqual(state().playback, "paused");
+    assert.strictEqual(state().current?.title, "song a");
     await run({ cmd: "play", query: "song b" });
     assert.strictEqual(state().current!.label, "song b");
 

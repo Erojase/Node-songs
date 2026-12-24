@@ -1,4 +1,5 @@
 import assert from 'assert';
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -125,6 +126,32 @@ async function main() {
     assert.strictEqual(fs.readFileSync(full, 'utf8'), 'data\n', 'full file came from yt-dlp, not the partial stream URL');
     assert.strictEqual(pf.cachedFile(pt), full);
     assert.ok(!fs.existsSync(pv.file), 'preview is deleted once the full file is downloaded');
+
+    // Windows refuses to delete a file that mpv holds: the finished download still counts
+    const lf = new Fetcher({ cacheDir: path.join(tmp, 'c5'), resolver: new Resolver({ full: [{ source: partialSrc, hedgeMs: 0 }] }) });
+    const lt = await lf.resolve('partial song');
+    assert.ok(await lf.preview('partial song'));
+    const realRm = fs.rmSync;
+    fs.rmSync = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
+    try { assert.ok(fs.existsSync(await lf.ensureFile(lt)), 'a locked preview does not fail the download'); } finally { fs.rmSync = realRm; }
+    const ytArgs = fs.readFileSync(countFile, 'utf8').trim().split('\n');
+    assert.ok(ytArgs.every(l => l.startsWith('--encoding utf-8 ')), 'titles come back as UTF-8 on Windows');
+
+    // exiting mid-download stops yt-dlp
+    const hang = path.join(tmp, 'hang.js'), pidFile = path.join(tmp, 'pid'), quitter = path.join(tmp, 'quitter.ts');
+    fs.writeFileSync(hang, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+    fs.writeFileSync(quitter, `import fs from 'fs';
+import { runYtDlp } from ${JSON.stringify(path.join(__dirname, '..', 'sources', 'ytdlp'))};
+runYtDlp([]).catch(() => {});
+setInterval(() => { if (fs.existsSync(${JSON.stringify(pidFile)}) && fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8')) process.exit(0); }, 20);`);
+    const quit = spawnSync(process.execPath, ['--import', 'tsx', quitter], { cwd: path.join(__dirname, '..'), env: { ...process.env, YTDLP_BIN: hang }, timeout: 20_000, encoding: 'utf8' });
+    assert.strictEqual(quit.status, 0, quit.stderr);
+    const orphan = Number(fs.readFileSync(pidFile, 'utf8'));
+    const running = () => { try { process.kill(orphan, 0); return true; } catch { return false; } };
+    for (let i = 0; i < 40 && running(); i++) await new Promise(r => setTimeout(r, 50));
+    const leaked = running();
+    if (leaked) process.kill(orphan, 'SIGKILL');
+    assert.ok(!leaked, 'yt-dlp dies with the app');
 
     // a resolve slower than the old 600ms cap still yields a preview
     const slowSrc: Source = { name: 'partial', search: async (q) => { await new Promise(r => setTimeout(r, 900)); return partialSrc.search(q); } };

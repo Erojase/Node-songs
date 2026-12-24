@@ -1,9 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{
-    AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 mod app;
 mod engine;
@@ -35,9 +33,16 @@ fn main() {
                 ..Default::default()
             };
             let engine = engine::Engine::spawn(engine::engine_command());
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let window = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| app::App::new(engine, window, cx))
+            });
+            // Without a window nothing else would end the process.
+            cx.spawn(async move |cx| {
+                if let Err(e) = window.await {
+                    eprintln!("could not open the window: {e:#}");
+                    cx.update(|cx| cx.quit());
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
 }

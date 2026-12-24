@@ -23,7 +23,7 @@ async function main() {
     const fetcher = new Fetcher({ settings });
     let menu: Menu | undefined;
     let nowPlaying: { update(): void } | undefined;
-    const player = new Player({ onChange: () => { menu?.refresh(); nowPlaying?.update(); }, fetcher, settings });
+    const player = new Player({ onChange: () => { menu?.refresh(); nowPlaying?.update(); }, onError: (msg) => menu?.setToast(`Error: ${msg}`, "error"), fetcher, settings });
     // OS media controls, through the platform's external helper (optional).
     nowPlaying = startNowPlaying(player, () => menu?.next());
 

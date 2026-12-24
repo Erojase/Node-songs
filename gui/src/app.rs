@@ -137,7 +137,7 @@ impl App {
         if self.model.apply(event) {
             self.send(Command::Playlists, cx);
         }
-        if let Some(name) = self.model.created()
+        if let Some(name) = self.model.created.take()
             && model::query(&self.new_playlist.read(cx).value()) == Some(name)
         {
             self.new_playlist
@@ -201,12 +201,7 @@ impl App {
         let idle_field = [&self.search, &self.new_playlist].into_iter().any(|field| {
             field.read(cx).focus_handle(cx).is_focused(window) && field.read(cx).value().is_empty()
         });
-        let has_song = self
-            .model
-            .state
-            .as_ref()
-            .is_some_and(|s| s.current.is_some());
-        if has_song && !self.model.closed && (idle_field || self.focus.is_focused(window)) {
+        if self.model.can_toggle() && (idle_field || self.focus.is_focused(window)) {
             cx.stop_propagation();
             self.send(Command::Toggle, cx);
         }

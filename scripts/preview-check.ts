@@ -48,7 +48,8 @@ function fake(pv: string | undefined | 'none') {
     };
     return f satisfies FetcherLike;
 }
-const mk = (f: FetcherLike) => { const p = new Player({ fetcher: f, previewDelayMs: 150 }); p.volume = 0; return p; };
+const errors: string[] = [];
+const mk = (f: FetcherLike) => { const p = new Player({ fetcher: f, previewDelayMs: 150, onError: m => errors.push(m) }); p.volume = 0; return p; };
 
 async function main() {
     // the saved volume is applied at startup; a bad hand edit is clamped or ignored
@@ -136,8 +137,10 @@ async function main() {
         await sleep(200); f.release(new Error('boom'));
         await sleep(300);
         assert.ok(alive(clip3) && fin === 0, 'preview keeps playing');
+        assert.deepStrictEqual(errors, []);
         await idle(p); await sleep(300);
         assert.strictEqual(fin, 1);
+        assert.deepStrictEqual(errors, ['Could not finish "e" (boom)']);
         // rejection while waiting after the clip ended
         const f2 = fake(clip3); let fin2 = 0;
         const p2 = mk(f2);
@@ -147,6 +150,23 @@ async function main() {
         await sleep(200);
         assert.strictEqual(fin2, 1);
         assert.strictEqual(p2.state, PlayerState.Idle);
+        assert.strictEqual(errors.length, 2);
+    }
+    // (n) a newer request that fails leaves the preview alone: it still gets its full file and its onFinish
+    {
+        const f = fake(clip3); let fin = 0;
+        const p = mk(f);
+        await p.playQuery({ keyword: 'n' }, () => fin++);
+        const release = f.release;
+        const resolve = f.resolve;
+        f.resolve = async () => { throw new Error('no results'); };
+        await assert.rejects(p.playQuery({ keyword: 'n2' }, () => assert.fail('never started')), /no results/);
+        f.resolve = resolve;
+        release(full5);
+        await until(() => alive(full5) && !alive(clip3), 'full should replace the preview');
+        await idle(p); await sleep(200);
+        assert.strictEqual(fin, 1);
+        assert.strictEqual(errors.length, 2);
     }
     // (f) replaced during preview: old swap and old onFinish never happen
     {

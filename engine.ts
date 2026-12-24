@@ -4,7 +4,7 @@ console.log = console.info = console.debug = console.error;
 
 import fs from "fs";
 import { createInterface } from "readline";
-import { createEngine } from "./engine-core";
+import { createEngine, type EngineEvent } from "./engine-core";
 import { Fetcher } from "./fetcher";
 import { mpvBin } from "./mpv";
 import { startNowPlaying } from "./platform/nowplaying";
@@ -22,16 +22,17 @@ function main() {
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(0));
     process.stdout.on("error", () => process.exit(0)); // the GUI is gone
 
+    const send = (e: EngineEvent) => process.stdout.write(JSON.stringify(e) + "\n");
     const settings = new Settings();
     const fetcher = new Fetcher({ settings });
     let engine: ReturnType<typeof createEngine> | undefined;
     let nowPlaying: { update(): void } | undefined;
-    const player = new Player({ onChange: () => { engine?.publish(); nowPlaying?.update(); }, fetcher, settings });
+    const player = new Player({ onChange: () => { engine?.publish(); nowPlaying?.update(); }, onError: (message) => send({ event: "error", message }), fetcher, settings });
     nowPlaying = startNowPlaying(player, () => void engine?.handle('{"cmd":"next"}'));
     engine = createEngine({
         player,
         playlists: new Playlist(player),
-        send: (e) => process.stdout.write(JSON.stringify(e) + "\n"),
+        send,
         settings,
     });
 

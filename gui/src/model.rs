@@ -14,6 +14,8 @@ pub struct Model {
     pub adding: bool,
     /// The playlist being created, until the engine confirms or rejects it.
     pub creating: Option<String>,
+    /// The name, as typed, of a playlist that was just created.
+    pub created: Option<String>,
 }
 
 impl Model {
@@ -32,6 +34,11 @@ impl Model {
         match e {
             Event::State(state) => self.state = Some(state),
             Event::Playlists { playlists } => {
+                // By novelty, not by name: the engine may store the accents of a name differently.
+                let is_new = |p: &PlaylistView| !self.playlists.iter().any(|q| q.name == p.name);
+                if playlists.iter().any(is_new) {
+                    self.created = self.creating.take();
+                }
                 self.playlists = playlists;
                 self.removing = false;
                 self.adding = false;
@@ -48,13 +55,13 @@ impl Model {
         false
     }
 
-    /// The name of the playlist just created, reported once.
-    pub fn created(&mut self) -> Option<String> {
-        let name = self.creating.as_ref()?;
-        if !self.playlists.iter().any(|p| &p.name == name) {
-            return None;
-        }
-        self.creating.take()
+    /// Something is audible or paused, whatever is being searched for meanwhile.
+    pub fn can_toggle(&self) -> bool {
+        !self.closed
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.playback != Playback::Idle)
     }
 
     /// The current song is being found and nothing is audible yet.
@@ -116,6 +123,11 @@ pub fn friendly_error(message: &str) -> String {
     let text = if message.starts_with("queue stopped after") {
         "Several songs in a row couldn't play. They may be unavailable, or your internet connection may be down. Press Next to retry."
             .to_string()
+    } else if let Some(name) = named("Could not finish \"") {
+        let name: String = name.chars().take(60).collect();
+        format!(
+            "\"{name}\" stopped early: the rest couldn't be downloaded. Check your internet connection and try again."
+        )
     } else if let Some(name) = named("No source could play \"") {
         couldnt("play", Some(name))
     } else if let Some(name) = named("Could not download \"") {
@@ -125,8 +137,7 @@ pub fn friendly_error(message: &str) -> String {
     } else if message.starts_with("yt-dlp ") {
         couldnt("play", None)
     } else if message == "Invalid playlist name" {
-        "Playlist names can only use letters without accents, numbers, spaces, - and _ (up to 64)."
-            .to_string()
+        "Playlist names can only use letters, numbers, spaces, - and _ (up to 64).".to_string()
     } else if let Some(name) = message
         .strip_prefix("Playlist \"")
         .and_then(|rest| rest.strip_suffix("\" is corrupt"))
@@ -191,11 +202,20 @@ mod tests {
         assert!(m.queue_hint().contains("Add to queue"));
 
         m.sent(&Command::PlaylistCreate { name: "p".into() });
-        assert_eq!(m.created(), None);
+        assert_eq!(m.created, None);
         let playlists = r#"{"event":"playlists","playlists":[{"name":"p","songs":[]}]}"#;
         m.apply(serde_json::from_str(playlists).unwrap());
-        assert_eq!(m.created().as_deref(), Some("p"));
-        assert_eq!(m.created(), None);
+        assert_eq!(m.created.take().as_deref(), Some("p"));
+        // The typed name may differ from the stored one in how accents are encoded.
+        m.sent(&Command::PlaylistCreate {
+            name: "e\u{301}".into(),
+        });
+        m.apply(serde_json::from_str(playlists).unwrap());
+        assert_eq!(m.created, None);
+        let both = r#"{"event":"playlists","playlists":[{"name":"p","songs":[]},{"name":"\u00e9","songs":[]}]}"#;
+        m.apply(serde_json::from_str(both).unwrap());
+        assert_eq!(m.created.take().as_deref(), Some("e\u{301}"));
+        assert_eq!(m.creating, None);
 
         m.sent(&Command::PlaylistCreate { name: "p".into() });
         m.apply(Event::Error {
@@ -259,6 +279,20 @@ mod tests {
                 )
             );
         }
+        let song = "x".repeat(80);
+        for reason in [
+            "boom",
+            "yt-dlp failed: ERROR",
+            r#"Could not download "y" (youtube)"#,
+        ] {
+            assert_eq!(
+                friendly_error(&format!(r#"Could not finish "{song}" ({reason})"#)),
+                format!(
+                    r#""{}" stopped early: the rest couldn't be downloaded. Check your internet connection and try again."#,
+                    &song[..60]
+                )
+            );
+        }
         for raw in [
             "Song: ENOSPC: no space left on device, write",
             "Unknown command: x",
@@ -271,6 +305,22 @@ mod tests {
         }
         let long = format!("Already in \"{}\"", "é".repeat(500));
         assert_eq!(friendly_error(&long).chars().count(), 160);
+    }
+
+    #[test]
+    fn pause_works_whenever_something_sounds() {
+        let mut m = Model::default();
+        assert!(!m.can_toggle());
+        for (playback, want) in [("playing", true), ("paused", true), ("idle", false)] {
+            let state = format!(
+                r#"{{"event":"state","playback":"{playback}","current":null,"position":0,"duration":null,"volume":40,"upcoming":[]}}"#
+            );
+            m.apply(serde_json::from_str(&state).unwrap());
+            assert_eq!(m.can_toggle(), want, "{playback}");
+        }
+        m.state.as_mut().unwrap().playback = Playback::Playing;
+        m.apply(Event::Closed);
+        assert!(!m.can_toggle());
     }
 
     fn playlists(json: &str) -> Event {
@@ -329,6 +379,7 @@ mod tests {
         for plain in [
             r#"Playlist "a" already exists"#,
             r#"Playlist "a" is empty"#,
+            r#"Playlist "con" can't be created: Windows reserves that name"#,
             r#"No playlist "a""#,
             r#"Already in "a""#,
         ] {
@@ -336,7 +387,7 @@ mod tests {
         }
         assert_eq!(
             friendly_error("Invalid playlist name"),
-            "Playlist names can only use letters without accents, numbers, spaces, - and _ (up to 64)."
+            "Playlist names can only use letters, numbers, spaces, - and _ (up to 64)."
         );
         assert_eq!(
             friendly_error(r#"Playlist "a" is corrupt"#),

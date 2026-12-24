@@ -2,8 +2,9 @@
 
 use crate::protocol::{self, Event};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,16 @@ impl Drop for Engine {
     }
 }
 
+/// Where the engine's stderr goes in a release build, which has no console. Starts over once it is large.
+fn open_log(data: &Path) -> std::io::Result<File> {
+    fs::create_dir_all(data)?;
+    let path = data.join("engine.log");
+    if fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
+        fs::remove_file(&path)?;
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
 pub fn engine_command() -> Command {
     let dir = std::env::var_os("SOUNDBOUND_ENGINE_DIR")
         .map(PathBuf::from)
@@ -67,10 +78,17 @@ pub fn engine_command() -> Command {
     let node = dir.join("node.exe");
     let mut cmd = Command::new(if node.is_file() { node } else { "node".into() });
     cmd.arg(dir.join("engine.js"));
-    if std::env::var_os("SOUNDBOUND_DATA_DIR").is_none() {
-        if let Some(data) = dirs::data_local_dir() {
-            cmd.env("SOUNDBOUND_DATA_DIR", data.join("Soundbound"));
+    let data = std::env::var_os("SOUNDBOUND_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(dirs::data_local_dir()?.join("Soundbound")));
+    if let Some(data) = data {
+        // Best effort: the app works without a log.
+        if !cfg!(debug_assertions)
+            && let Ok(log) = open_log(&data)
+        {
+            cmd.stderr(log);
         }
+        cmd.env("SOUNDBOUND_DATA_DIR", data);
     }
     #[cfg(windows)]
     {
@@ -128,6 +146,24 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn engine_stderr_is_appended_to_a_bounded_log() {
+        let data = std::env::temp_dir().join(format!("soundbound-log-{}", std::process::id()));
+        let path = data.join("engine.log");
+        for _ in 0..2 {
+            let mut cmd = Command::new("node");
+            cmd.args(["-e", "console.error('oops')"])
+                .stderr(open_log(&data).unwrap());
+            let (_engine, rx) = Engine::spawn(cmd).unwrap();
+            let _: Vec<_> = futures::executor::block_on(rx.collect());
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "oops\noops\n");
+        fs::write(&path, vec![b'x'; 1_000_001]).unwrap();
+        drop(open_log(&data).unwrap());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

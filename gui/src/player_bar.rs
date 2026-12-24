@@ -81,7 +81,7 @@ impl App {
                             .tooltip(toggle_tip)
                             .accessibility_label(toggle_label)
                             .loading(loading)
-                            .disabled(closed || current.is_none())
+                            .disabled(!self.model.can_toggle())
                             .on_click(cx.listener(|app, _, _, cx| app.send(Command::Toggle, cx))),
                     )
                     .child(

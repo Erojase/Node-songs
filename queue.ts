@@ -64,6 +64,8 @@ export class Queue {
 
     private refillGen = 0; // the `gen` with a related lookup in flight
     private ended = false; // the current song finished during that lookup
+    private sounding: QueueItem | undefined; // started last and not over: a song that fails to start leaves it playing
+    private stopped = false; // by MAX_FAILURES, until the next advance
     private gen = 0; // bumped on every switch of the current song; stale async work compares against it
     private pumping = false;
     private failures = 0; // consecutive start failures
@@ -210,7 +212,8 @@ export class Queue {
         const item = this.upcoming.shift();
         const gen = ++this.gen;
         this.ended = false;
-        this.current = item;
+        this.stopped = false;
+        this.current = item ?? this.sounding;
         this.onChange();
         if (!item) {
             this.failures = 0;
@@ -221,7 +224,10 @@ export class Queue {
     }
 
     private async start(item: QueueItem, gen: number) {
-        const onFinish = () => { if (gen === this.gen) this.leave(false); };
+        const onFinish = () => {
+            if (this.sounding === item) this.sounding = undefined;
+            if (this.current === item) this.leave(false);
+        };
         try {
             if (item.job && item.state !== "preparing") {
                 await item.job; // look-ahead already prepared (or is preparing) it: play the finished file
@@ -240,6 +246,7 @@ export class Queue {
             }
             if (gen !== this.gen) return;
             this.failures = 0;
+            this.sounding = item;
             if (item.track) this.onPlayed(item.track);
         } catch (e) {
             if (gen !== this.gen) return;
@@ -259,7 +266,8 @@ export class Queue {
     // Keeps the upcoming songs. The ones look-ahead already failed on are retried when the queue resumes.
     private stop() {
         this.failures = 0;
-        this.current = undefined;
+        this.stopped = true;
+        this.current = this.sounding;
         for (const item of this.upcoming) {
             if (item.state !== "failed") continue;
             item.state = "queued";
@@ -295,7 +303,7 @@ export class Queue {
             for (;;) {
                 await this.current?.job?.catch(() => { /* handled in start() */ });
                 // nothing is prepared while the queue is stopped
-                const item = this.current && this.upcoming.slice(0, LOOKAHEAD).find((i) => i.state === "queued");
+                const item = this.current && !this.stopped && this.upcoming.slice(0, LOOKAHEAD).find((i) => i.state === "queued");
                 if (!item) break;
                 await this.prepare(item).catch(() => { /* surfaced when the item is reached */ });
             }
