@@ -65,6 +65,7 @@ export class Fetcher {
     private cache: Record<string, CacheEntry> = {};
     private readonly resolving = new Map<string, Promise<Track>>();
     private readonly downloading = new Map<string, Promise<string>>();
+    private readonly previewing = new Map<string, Promise<string>>();
     private readonly progressing = new Map<string, Promise<string>>();
     private readonly settings: Settings;
 
@@ -123,7 +124,14 @@ export class Fetcher {
                     const hit = await this.resolver.resolve(keyword);
                     if (hit.partial && hit.id === resolved.id) ({ streamUrl, streamHeaders } = hit);
                 }
-                if (!file && streamUrl) file = await this.fetchStream(streamUrl, streamHeaders, id, true);
+                if (!file && streamUrl) {
+                    let p = this.previewing.get(id); // one .part file per id
+                    if (!p) {
+                        p = this.fetchStream(streamUrl, streamHeaders, id, true).finally(() => this.previewing.delete(id));
+                        this.previewing.set(id, p);
+                    }
+                    file = await p;
+                }
                 if (file) {
                     log('preview:partial', { q: keyword, id: resolved.id, source: resolved.source });
                     return { track: resolved, file };

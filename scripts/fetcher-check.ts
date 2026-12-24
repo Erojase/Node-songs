@@ -136,6 +136,11 @@ async function main() {
     assert.strictEqual(await old.progressiveFile(busy), undefined, 'no second download while one is in flight');
     await downloading;
 
+    // re-picking a song while its preview downloads: both requests get the clip
+    fs.readdirSync(path.join(tmp, 'c4')).filter(n => n.startsWith('preview-')).forEach(n => fs.rmSync(path.join(tmp, 'c4', n)));
+    const both = await Promise.all([old.preview('slow song'), old.preview('slow song')]);
+    assert.ok(both[0] && both[1], 'concurrent previews of one song share the download');
+
     // offline list: full files only, titles from the search cache, id when unknown
     const off = path.join(tmp, 'offline');
     fs.mkdirSync(path.join(off, 'x.ytdlp.part'), { recursive: true });
