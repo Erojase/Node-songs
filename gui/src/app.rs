@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
-    assets::IconName, prelude::FluentBuilder,
+    assets::IconName, div, prelude::FluentBuilder, px,
 };
 
 pub struct App {
@@ -210,12 +210,18 @@ impl Render for App {
             })
             .when_some(self.model.error.clone(), |el, message| {
                 el.child(
-                    Alert::error("error", message)
-                        .banner()
-                        .on_close(cx.listener(|app, _, _, cx| {
-                            app.model.error = None;
-                            cx.notify();
-                        })),
+                    div()
+                        .flex_shrink_0()
+                        .max_h(px(96.))
+                        .overflow_hidden()
+                        .child(
+                            Alert::error("error", message)
+                                .banner()
+                                .on_close(cx.listener(|app, _, _, cx| {
+                                    app.model.error = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .child(self.queue_view(cx))

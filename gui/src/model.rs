@@ -16,7 +16,10 @@ impl Model {
         match e {
             Event::State(state) => self.state = Some(state),
             Event::Playlists { playlists } => self.playlists = playlists,
-            Event::Error { message } => self.error = Some(message),
+            Event::Error { message } => {
+                eprintln!("engine error: {message}");
+                self.error = Some(friendly_error(&message));
+            }
             Event::Closed => self.closed = true,
         }
     }
@@ -25,6 +28,44 @@ impl Model {
 pub fn format_time(seconds: f64) -> String {
     let s = seconds as u64; // saturates: negative and NaN become 0
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// A short sentence for the banner, in place of the engine's technical message.
+pub fn friendly_error(message: &str) -> String {
+    const MAX: usize = 160;
+    // The song name in `<marker>"name"`, optionally followed by ` (details)`.
+    let named = |marker: &str| {
+        let rest = message.split_once(marker)?.1;
+        Some(match rest.split_once("\" (") {
+            Some((name, _)) => name,
+            None => rest.strip_suffix('"').unwrap_or(rest),
+        })
+    };
+    let song = |name: &str| name.chars().take(80).collect::<String>();
+    let text = if message.starts_with("queue stopped after") {
+        "Several songs in a row couldn't play. Check your internet connection, then press Next."
+            .to_string()
+    } else if let Some(name) = named("No source could play \"") {
+        format!(
+            "Couldn't play \"{}\". Check your internet connection.",
+            song(name)
+        )
+    } else if let Some(name) = named("Could not download \"") {
+        format!(
+            "Couldn't download \"{}\". Check your internet connection.",
+            song(name)
+        )
+    } else {
+        match message.trim().lines().next() {
+            Some(line) => line.to_string(),
+            None => "Something went wrong.".to_string(),
+        }
+    };
+    if text.chars().count() > MAX {
+        text.chars().take(MAX - 1).chain(['…']).collect()
+    } else {
+        text
+    }
 }
 
 /// The search text to send, or `None` when there is nothing to search for.
@@ -59,6 +100,34 @@ mod tests {
         assert!(!m.closed);
         m.apply(Event::Closed);
         assert!(m.closed);
+    }
+
+    #[test]
+    fn errors_are_short_and_plain() {
+        let raw = r#"x: No source could play "x" (youtube: ERROR "a" (403); soundcloud: none)"#;
+        assert_eq!(
+            friendly_error(raw),
+            r#"Couldn't play "x". Check your internet connection."#
+        );
+        assert_eq!(
+            friendly_error(r#"radio: No source could play "a "b" c""#),
+            r#"Couldn't play "a "b" c". Check your internet connection."#
+        );
+        assert_eq!(
+            friendly_error(r#"x: Could not download "Song" (youtube)"#),
+            r#"Couldn't download "Song". Check your internet connection."#
+        );
+        assert_eq!(
+            friendly_error(r#"queue stopped after 3 failures (n resumes). x: boom"#),
+            "Several songs in a row couldn't play. Check your internet connection, then press Next."
+        );
+        assert_eq!(
+            friendly_error("Nothing queued after this song"),
+            "Nothing queued after this song"
+        );
+        assert_eq!(friendly_error("boom\nstack trace"), "boom");
+        assert_eq!(friendly_error(&"é".repeat(500)).chars().count(), 160);
+        assert_eq!(friendly_error(" \n"), "Something went wrong.");
     }
 
     #[test]
