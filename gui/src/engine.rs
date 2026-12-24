@@ -131,7 +131,7 @@ mod tests {
         engine.send(&protocol::Command::Toggle).unwrap();
         let first = block_on_stream(rx).next();
         assert!(
-            matches!(first, Some(Event::Error { ref message }) if message == "{\"cmd\":\"toggle\"}\n"),
+            matches!(first, Some(Event::Error { ref message, .. }) if message == "{\"cmd\":\"toggle\"}\n"),
             "{first:?}"
         );
     }

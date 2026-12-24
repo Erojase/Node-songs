@@ -1,21 +1,26 @@
 // The GUI protocol: one JSON command per line in, one JSON event per line out.
+import { cleanTitle, parseLink } from "./links";
 import { Player, PlayerState } from "./player";
 import type { Playlist } from "./playlist";
 import { Queue, type ItemState, type QueueItem } from "./queue";
 import type { Settings } from "./settings";
+import type { SearchResult } from "./sources/types";
 
 type ItemView = { label: string; state: ItemState };
+type ResultView = { title: string; artist: string | null; durationSec: number | null; link: string };
 export type EngineEvent =
     | { event: "state"; playback: "idle" | "paused" | "playing"; current: (ItemView & { title: string; artist: string | null; link: string | null }) | null;
         position: number; duration: number | null; volume: number; upcoming: ItemView[] }
     | { event: "playlists"; playlists: { name: string; songs: { name: string; link: string | null }[] }[] }
-    | { event: "error"; message: string };
+    | { event: "results"; query: string; results: ResultView[] }
+    | { event: "error"; message: string; query?: string }; // query: the search that failed
 
-export type EnginePlayer = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "currentTrack" | "play_pause" | "seek" | "volume" | "position" | "duration" | "state">;
+export type EnginePlayer = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "lookup" | "currentTrack" | "play_pause" | "seek" | "volume" | "position" | "duration" | "state">;
 
 interface Deps {
     player: EnginePlayer;
     playlists: Playlist;
+    search: (query: string) => Promise<SearchResult[]>;
     send: (e: EngineEvent) => void;
     settings?: Pick<Settings, "set">; // keeps the volume for the next launch
 }
@@ -32,6 +37,14 @@ function num(value: unknown, field: string): number {
     return value;
 }
 
+/** The video a song was chosen as. Without one the song is searched for by name. */
+function songLink(value: unknown): string | undefined {
+    if (value == null) return undefined;
+    const video = parseLink(text(value, "link"))?.video;
+    if (!video) throw new Error("Only YouTube links are supported");
+    return video;
+}
+
 // Queue.remove uses splice, where -1 would drop the last song.
 function index(value: unknown, length: number): number {
     const i = num(value, "index");
@@ -39,7 +52,7 @@ function index(value: unknown, length: number): number {
     return i;
 }
 
-export function createEngine({ player, playlists, send, settings }: Deps) {
+export function createEngine({ player, playlists, search, send, settings }: Deps) {
     const fail = (message: string) => send({ event: "error", message });
     const view = (item: QueueItem): ItemView => ({ label: item.label, state: item.state });
 
@@ -71,6 +84,32 @@ export function createEngine({ player, playlists, send, settings }: Deps) {
                 }
             }),
         });
+    }
+
+    /** A pasted link names the song itself: no search, only its title is looked up (as in menu.ts). */
+    async function findSongs(query: string): Promise<ResultView[]> {
+        const failed = (what: string) => (e: Error): never => { throw new Error(`${what} (${e.message})`); };
+        const pasted = parseLink(query);
+        if (pasted) {
+            const link = pasted.video;
+            if (!link) throw new Error(pasted.playlist ? "That is a playlist link. Paste the link of one song" : "Only YouTube links are supported");
+            const track = await player.lookup(link).catch(failed("Could not open that link"));
+            return [{ title: cleanTitle(track.title), artist: track.artist ?? null, durationSec: track.durationSec || null, link }];
+        }
+        const found = await search(query).catch(failed(`Could not search for "${query}"`));
+        if (!found.length) throw new Error(`No results for "${query}"`);
+        return found.map((r) => ({
+            title: r.title, artist: r.artist ?? null, durationSec: r.durationSec || null, link: `https://www.youtube.com/watch?v=${r.id}`,
+        }));
+    }
+
+    let searches = 0;
+    async function sendResults(query: string) {
+        const run = ++searches;
+        const answer = await findSongs(query).then(
+            (results): EngineEvent => ({ event: "results", query, results }),
+            (e: Error): EngineEvent => ({ event: "error", message: e.message, query }));
+        if (run === searches) send(answer); // else a newer search replaced this one
     }
 
     // One playlist command at a time: AddSong rewrites the file after a slow search, so overlaps lose songs.
@@ -107,8 +146,9 @@ export function createEngine({ player, playlists, send, settings }: Deps) {
 
     async function dispatch(c: Record<string, unknown>) {
         const cmd = text(c.cmd, "cmd");
-        if (cmd === "play") queue.playNow(text(c.query, "query"));
-        else if (cmd === "enqueue") queue.add(text(c.query, "query"));
+        if (cmd === "play") queue.playNow(text(c.query, "query"), songLink(c.link));
+        else if (cmd === "enqueue") queue.add(text(c.query, "query"), songLink(c.link));
+        else if (cmd === "search") await sendResults(text(c.query, "query"));
         else if (cmd === "toggle") { player.play_pause(); publish(); }
         else if (cmd === "next") { if (!queue.next()) throw new Error("Nothing queued after this song"); }
         else if (cmd === "seek") { player.seek(num(c.seconds, "seconds")); publish(); }

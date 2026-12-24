@@ -38,9 +38,10 @@ impl App {
             )
             .when(upcoming.is_empty(), |el| {
                 el.child(
-                    div().px_2().text_color(muted).child(
-                        "Nothing queued. Search for another song and choose “Add to queue”.",
-                    ),
+                    div()
+                        .px_2()
+                        .text_color(muted)
+                        .child("Nothing queued. Search for another song and choose + to add it."),
                 )
             })
             .children(upcoming.iter().enumerate().map(|(index, item)| {

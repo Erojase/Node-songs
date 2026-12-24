@@ -7,11 +7,13 @@ import { createEngine, type EngineEvent, type EnginePlayer } from "../engine-cor
 import type { Track } from "../fetcher";
 import { PlayerState } from "../player";
 import { Playlist } from "../playlist";
+import type { SearchResult } from "../sources/types";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const root = path.join(__dirname, "..");
 
 // Like the fake in queue-check: labels starting with "bad" reject.
+const prepared: { keyword?: string; id?: string }[] = [];
 function fake(): EnginePlayer {
     let current: Track | undefined;
     const player = {
@@ -23,6 +25,7 @@ function fake(): EnginePlayer {
             const label = item.keyword ?? item.id!;
             await sleep(5);
             if (label.startsWith("bad")) throw new Error("no results");
+            prepared.push(item);
             return { id: label, title: label, webUrl: "u/" + label };
         },
         async playQuery(item: { keyword?: string; id?: string }, onFinish: () => void) {
@@ -34,6 +37,10 @@ function fake(): EnginePlayer {
         },
         play_pause() { player.state = player.state === PlayerState.Playing ? PlayerState.Paused : PlayerState.Playing; },
         seek(seconds: number) { player.position = seconds; },
+        async lookup(url: string): Promise<Track> {
+            if (url.endsWith("gone_gone_1")) throw new Error("yt-dlp failed: gone");
+            return { id: "x", title: "Linked\nsong", artist: "Someone", durationSec: 61, webUrl: url };
+        },
         get currentTrack(): Track | undefined { return current; },
     };
     return player;
@@ -46,7 +53,15 @@ async function main() {
     // a slow search, so that two adds overlap
     const playlists = new Playlist({ searchUrl: async () => { await sleep(20); return undefined; } } as any, path.join(dir, "playlists"));
     let savedVolume: unknown;
-    const engine = createEngine({ player, playlists, send: (e) => events.push(e), settings: { set: (_k, v) => { savedVolume = v; } } });
+    const searches: string[] = [];
+    const search = async (query: string): Promise<SearchResult[]> => {
+        searches.push(query);
+        if (query.startsWith("slow")) await sleep(20);
+        if (query.endsWith("none")) return [];
+        if (query.endsWith("down")) throw new Error("offline");
+        return [{ id: "aaaaaaaaaaa", title: `${query} (Official Video)`, artist: "Band", durationSec: 200 }, { id: "bbbbbbbbbbb", title: "live" }];
+    };
+    const engine = createEngine({ player, playlists, search, send: (e) => events.push(e), settings: { set: (_k, v) => { savedVolume = v; } } });
 
     const run = async (command: object | string) => {
         events.length = 0;
@@ -98,11 +113,61 @@ async function main() {
     assert.strictEqual(state().volume, 20);
     assert.strictEqual(savedVolume, 20);
 
-    for (const bad of ["not json", "null", { cmd: "nope" }, { cmd: "play", query: "   " },
+    for (const bad of ["not json", "null", { cmd: "nope" }, { cmd: "play", query: "   " }, { cmd: "search", query: " " },
         { cmd: "playlist.create", name: "../x" }, { cmd: "seek", seconds: "1" }, { cmd: "volume" }]) {
         await run(bad); // handle() must not reject
         assert.strictEqual(events.length, 1, JSON.stringify(bad));
         assert.strictEqual(errors().length, 1, JSON.stringify(bad));
+    }
+
+    const watch = "https://www.youtube.com/watch?v=";
+    await run({ cmd: "search", query: "abba" });
+    assert.deepStrictEqual(events, [{ event: "results", query: "abba", results: [
+        { title: "abba (Official Video)", artist: "Band", durationSec: 200, link: watch + "aaaaaaaaaaa" },
+        { title: "live", artist: null, durationSec: null, link: watch + "bbbbbbbbbbb" },
+    ] }]);
+    // a failed search names its query, so the GUI knows which error ends "Searching…"
+    await run({ cmd: "search", query: "none" });
+    assert.deepStrictEqual(events, [{ event: "error", message: 'No results for "none"', query: "none" }]);
+    await run({ cmd: "search", query: "down" });
+    assert.deepStrictEqual(events, [{ event: "error", message: 'Could not search for "down" (offline)', query: "down" }]);
+
+    // a slow search holds nothing up, and says nothing once a newer one started
+    for (const slow of ["slow", "slow none", "slow down"]) {
+        events.length = 0;
+        const old = engine.handle(JSON.stringify({ cmd: "search", query: slow }));
+        await engine.handle('{"cmd":"volume","value":30}');
+        assert.strictEqual(state().volume, 30);
+        await engine.handle('{"cmd":"search","query":"new"}');
+        await old;
+        assert.deepStrictEqual(events.filter((e) => e.event !== "state").map((e) => "query" in e && e.query), ["new"], slow);
+    }
+
+    searches.length = 0;
+    await run({ cmd: "search", query: "youtu.be/ccccccccccc?t=5" });
+    assert.deepStrictEqual(events, [{ event: "results", query: "youtu.be/ccccccccccc?t=5", results: [
+        { title: "Linked song", artist: "Someone", durationSec: 61, link: watch + "ccccccccccc" },
+    ] }]);
+    for (const [query, message] of [
+        ["https://www.youtube.com/playlist?list=PL123", "That is a playlist link. Paste the link of one song"],
+        ["https://example.com/x", "Only YouTube links are supported"],
+        ["youtu.be/gone_gone_1", "Could not open that link (yt-dlp failed: gone)"],
+    ]) {
+        await run({ cmd: "search", query });
+        assert.deepStrictEqual(events, [{ event: "error", message, query }]);
+    }
+    assert.deepStrictEqual(searches, []);
+
+    await run({ cmd: "play", query: "chosen", link: watch + "ddddddddddd" });
+    assert.strictEqual(state().current!.label, "chosen");
+    assert.strictEqual(state().current!.link, watch + "ddddddddddd");
+    await run({ cmd: "enqueue", query: "queued", link: watch + "eeeeeeeeeee" });
+    assert.deepStrictEqual(state().upcoming.map((i) => i.label), ["queued"]);
+    assert.deepStrictEqual(prepared.slice(-2), [{ id: "ddddddddddd" }, { id: "eeeeeeeeeee" }]);
+    for (const link of ["https://example.com/?v=x", " ", 5]) {
+        await run({ cmd: "enqueue", query: "x", link });
+        assert.strictEqual(errors().length, 1, `link ${link}`);
+        assert.strictEqual(events.length, 1);
     }
 
     await run({ cmd: "playlist.create", name: "mix" });

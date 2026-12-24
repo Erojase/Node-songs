@@ -1,6 +1,13 @@
 //! What the window shows, built from engine events. No UI types here.
 
-use crate::protocol::{Command, Event, ItemState, Playback, PlaylistView, StateEvent};
+use crate::protocol::{
+    Command, Event, ItemState, Playback, PlaylistView, SearchResult, StateEvent,
+};
+
+pub struct Results {
+    pub query: String,
+    pub songs: Vec<SearchResult>,
+}
 
 #[derive(Default)]
 pub struct Model {
@@ -16,6 +23,10 @@ pub struct Model {
     pub creating: Option<String>,
     /// The name, as typed, of a playlist that was just created.
     pub created: Option<String>,
+    /// The search whose answer is awaited.
+    pub searching: Option<String>,
+    /// The songs to choose from, until one plays or the user goes back.
+    pub results: Option<Results>,
 }
 
 impl Model {
@@ -24,6 +35,14 @@ impl Model {
             Command::PlaylistAdd { .. } => self.adding = true,
             Command::PlaylistCreate { name } => self.creating = Some(name.clone()),
             Command::PlaylistRemoveSong { .. } => self.removing = true,
+            Command::Search { query } => self.searching = Some(query.clone()),
+            Command::Play { .. } => self.close_search(),
+            Command::Enqueue { link, .. } => {
+                let songs = self.results.iter_mut().flat_map(|r| &mut r.songs);
+                for song in songs.filter(|s| s.link == *link) {
+                    song.queued = true;
+                }
+            }
             _ => {}
         }
     }
@@ -43,16 +62,51 @@ impl Model {
                 self.removing = false;
                 self.adding = false;
             }
-            Event::Error { message } => {
+            Event::Results { query, results } => {
+                if self.searching.as_ref() == Some(&query) {
+                    self.searching = None;
+                    self.results = Some(Results {
+                        query,
+                        songs: results,
+                    });
+                }
+            }
+            Event::Error {
+                message,
+                query: query @ Some(_),
+            } => {
+                eprintln!("engine error: {message}");
+                if self.searching == query {
+                    self.searching = None;
+                    self.error = Some(friendly_error(&message));
+                }
+            }
+            Event::Error {
+                message,
+                query: None,
+            } => {
                 eprintln!("engine error: {message}");
                 self.error = Some(friendly_error(&message));
                 self.removing = false;
                 self.creating = None;
                 return std::mem::take(&mut self.adding);
             }
-            Event::Closed => self.closed = true,
+            Event::Closed => {
+                self.closed = true;
+                self.searching = None;
+            }
         }
         false
+    }
+
+    /// The search, or its results, take the main area.
+    pub fn browsing(&self) -> bool {
+        self.searching.is_some() || self.results.is_some()
+    }
+
+    pub fn close_search(&mut self) {
+        self.searching = None;
+        self.results = None;
     }
 
     /// Something is audible or paused, whatever is being searched for meanwhile.
@@ -87,7 +141,7 @@ impl Model {
         if self.state.as_ref().is_some_and(|s| !s.upcoming.is_empty()) {
             "Press Next to play your queue, or type a song or artist above."
         } else {
-            "Type a song or artist above and press Enter. The best match starts playing."
+            "Type a song or artist above and press Enter, then choose from the results."
         }
     }
 }
@@ -191,11 +245,14 @@ pub fn friendly_error(message: &str) -> String {
         })
     };
     // Engine messages already written for the user; anything else unmatched is technical.
-    const PLAIN: [&str; 4] = [
+    const PLAIN: [&str; 7] = [
         "Nothing queued after this song",
         "Playlist \"",
         "No playlist \"",
         "Already in \"",
+        "No results for \"",
+        "Only YouTube links are supported",
+        "That is a playlist link.",
     ];
     let couldnt = |verb: &str, song: Option<&str>| {
         let song = song.map_or("that song".to_string(), |name| {
@@ -212,7 +269,13 @@ pub fn friendly_error(message: &str) -> String {
         .iter()
         .find_map(|marker| message.split_once(marker));
 
-    let text = if message.starts_with("queue stopped after") {
+    let text = if message.starts_with("Could not open that link") {
+        "Couldn't open that link. The song may be unavailable, or your internet connection may be down."
+            .to_string()
+    } else if let Some(query) = named("Could not search for \"") {
+        let query: String = query.chars().take(60).collect();
+        format!("Couldn't search for \"{query}\". Check your internet connection and try again.")
+    } else if message.starts_with("queue stopped after") {
         "Several songs in a row couldn't play. They may be unavailable, or your internet connection may be down. Press Next to retry."
             .to_string()
     } else if let Some(name) = named("Could not finish \"") {
@@ -320,6 +383,7 @@ mod tests {
         let mut m = Model::default();
         m.apply(Event::Error {
             message: "no".into(),
+            query: None,
         });
         assert_eq!(
             m.error.as_deref(),
@@ -366,6 +430,7 @@ mod tests {
         m.sent(&Command::PlaylistCreate { name: "p".into() });
         m.apply(Event::Error {
             message: "Playlist \"p\" already exists".into(),
+            query: None,
         });
         assert_eq!(m.creating, None);
 
@@ -476,6 +541,7 @@ mod tests {
     fn failed() -> Event {
         Event::Error {
             message: "boom".into(),
+            query: None,
         }
     }
 
@@ -538,6 +604,105 @@ mod tests {
         assert_eq!(
             friendly_error(r#"Playlist "a" is corrupt"#),
             r#"Playlist "a" is damaged. Delete it and create it again."#
+        );
+    }
+
+    fn results(query: &str) -> Event {
+        let line = format!(
+            r#"{{"event":"results","query":"{query}","results":[{{"title":"t","artist":null,"durationSec":null,"link":"l"}},{{"title":"u","artist":null,"durationSec":null,"link":"m"}}]}}"#
+        );
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn search(m: &mut Model, query: &str) {
+        m.sent(&Command::Search {
+            query: query.into(),
+        });
+    }
+
+    #[test]
+    fn a_search_shows_its_results_until_closed() {
+        let mut m = Model::default();
+        search(&mut m, "a");
+        assert_eq!(m.searching.as_deref(), Some("a"));
+        m.apply(failed()); // about something else
+        assert!(m.searching.is_some());
+        m.apply(results("a"));
+        assert_eq!(m.searching, None);
+        assert_eq!(m.results.as_ref().unwrap().songs.len(), 2);
+
+        // Queueing leaves the list open and marks the song; playing closes it.
+        m.sent(&Command::Enqueue {
+            query: "u".into(),
+            link: "m".into(),
+        });
+        let songs = &m.results.as_ref().unwrap().songs;
+        assert_eq!((songs[0].queued, songs[1].queued), (false, true));
+        m.sent(&Command::Play {
+            query: "t".into(),
+            link: "l".into(),
+        });
+        assert!(!m.browsing());
+    }
+
+    #[test]
+    fn only_the_awaited_search_is_shown() {
+        let mut m = Model::default();
+        search(&mut m, "a");
+        search(&mut m, "b");
+        m.apply(results("a"));
+        assert!(m.results.is_none() && m.searching.is_some());
+        m.apply(results("b"));
+        assert!(m.browsing());
+        m.close_search();
+        assert!(!m.browsing());
+
+        search(&mut m, "c");
+        m.close_search();
+        m.apply(results("c"));
+        assert!(!m.browsing());
+    }
+
+    #[test]
+    fn a_failed_search_ends_and_disturbs_nothing_else() {
+        let mut m = Model::default();
+        search(&mut m, "a");
+        m.sent(&Command::PlaylistCreate { name: "p".into() });
+        let failed = |query: &str| Event::Error {
+            message: format!("No results for \"{query}\""),
+            query: Some(query.into()),
+        };
+        m.apply(failed("a"));
+        assert_eq!(m.searching, None);
+        assert_eq!(m.error.as_deref(), Some("No results for \"a\""));
+        assert!(m.creating.is_some());
+
+        // Nobody waits for it any more.
+        m.error = None;
+        m.apply(failed("b"));
+        assert_eq!(m.error, None);
+
+        search(&mut m, "c");
+        m.apply(Event::Closed);
+        assert!(!m.browsing());
+    }
+
+    #[test]
+    fn search_errors_read_well() {
+        for plain in [
+            r#"No results for "a""#,
+            "Only YouTube links are supported",
+            "That is a playlist link. Paste the link of one song",
+        ] {
+            assert_eq!(friendly_error(plain), plain);
+        }
+        assert_eq!(
+            friendly_error(r#"Could not search for "a" (yt-dlp failed: x)"#),
+            r#"Couldn't search for "a". Check your internet connection and try again."#
+        );
+        assert_eq!(
+            friendly_error("Could not open that link (radio: yt-dlp failed: x)"),
+            "Couldn't open that link. The song may be unavailable, or your internet connection may be down."
         );
     }
 

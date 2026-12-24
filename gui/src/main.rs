@@ -10,6 +10,7 @@ mod player_bar;
 mod playlist_view;
 mod protocol;
 mod queue_view;
+mod results_view;
 mod theme;
 
 fn main() {

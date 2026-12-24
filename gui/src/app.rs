@@ -54,10 +54,8 @@ impl App {
 
         cx.subscribe_in(&search, window, |app, _, e: &InputEvent, window, cx| {
             match e {
-                InputEvent::PressEnter { .. } => {
-                    app.submit(|query| Command::Play { query }, window, cx)
-                }
-                // The search buttons follow the text.
+                InputEvent::PressEnter { .. } => app.submit(window, cx),
+                // The search button follows the text.
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }
@@ -151,6 +149,10 @@ impl App {
                 });
             }));
         }
+        let found = match &event {
+            Event::Results { query, .. } => Some(query.clone()),
+            _ => None,
+        };
         if self.model.apply(event) {
             self.send(Command::Playlists, cx);
         }
@@ -159,6 +161,12 @@ impl App {
         {
             self.new_playlist
                 .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if let Some(query) = found
+            && model::query(&self.search.read(cx).value()) == Some(query)
+        {
+            // A failed search keeps its text, to correct and retry.
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
         }
         if let Some(state) = &self.model.state {
             // A song that ends mid-drag disables the slider, which then never sends Release.
@@ -208,9 +216,31 @@ impl App {
         self.send(Command::PlaylistCreate { name }, cx);
     }
 
-    /// Space plays and pauses, unless it is being typed or a focused control uses it.
+    /// Leaves the search results for the current song and the queue.
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.close_search();
+        self.keep_focus(window, cx);
+        cx.notify();
+    }
+
+    /// After a view went away: its focused control went with it, and Space must keep working.
+    pub fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_field = [&self.search, &self.new_playlist]
+            .into_iter()
+            .any(|field| field.read(cx).focus_handle(cx).is_focused(window));
+        if !in_field {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// Escape goes back. Space plays and pauses, unless it is being typed or a focused control uses it.
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &e.keystroke;
+        if key.key == "escape" && self.model.browsing() {
+            cx.stop_propagation();
+            self.go_back(window, cx);
+            return;
+        }
         if key.key != "space" || key.modifiers.modified() || e.is_held {
             return;
         }
@@ -224,21 +254,18 @@ impl App {
         }
     }
 
-    fn submit(
-        &mut self,
-        command: fn(String) -> Command,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Keep the text if the engine is gone.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.closed {
             return;
         }
         let Some(query) = model::query(&self.search.read(cx).value()) else {
             return;
         };
-        self.send(command(query), cx);
-        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        // The button is disabled once the text goes; the field keeps the focus useful.
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+        if self.model.searching.as_ref() != Some(&query) {
+            self.send(Command::Search { query }, cx);
+        }
     }
 }
 
@@ -276,25 +303,12 @@ impl Render for App {
                             .flex_1(),
                     )
                     .child(
-                        Button::new("play-search")
+                        Button::new("search")
                             .primary()
                             .large()
-                            .icon(Icon::new(IconName::Play))
-                            .label("Play")
+                            .label("Search")
                             .disabled(closed || no_query)
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.submit(|query| Command::Play { query }, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("enqueue-search")
-                            .large()
-                            .icon(Icon::new(IconName::Plus))
-                            .label("Add to queue")
-                            .disabled(closed || no_query)
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.submit(|query| Command::Enqueue { query }, window, cx)
-                            })),
+                            .on_click(cx.listener(|app, _, window, cx| app.submit(window, cx))),
                     ),
             )
             .when(closed, |el| {
@@ -315,8 +329,13 @@ impl Render for App {
                             .min_w_0()
                             .min_h_0()
                             .relative()
-                            .child(self.now_playing(window, cx))
-                            .when(!self.model.empty(), |el| el.child(self.queue_view(cx)))
+                            .map(|el| {
+                                if self.model.browsing() {
+                                    return el.child(self.results_view(cx));
+                                }
+                                el.child(self.now_playing(window, cx))
+                                    .when(!self.model.empty(), |el| el.child(self.queue_view(cx)))
+                            })
                             // Floats over the queue, so it never moves the layout.
                             .when_some(self.model.error.clone(), |el, message| {
                                 el.child(

@@ -5,11 +5,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Command {
+    Search {
+        query: String,
+    },
     Play {
         query: String,
+        link: String,
     },
     Enqueue {
         query: String,
+        link: String,
     },
     Toggle,
     Next,
@@ -56,8 +61,14 @@ pub enum Event {
     Playlists {
         playlists: Vec<PlaylistView>,
     },
+    Results {
+        query: String,
+        results: Vec<SearchResult>,
+    },
     Error {
         message: String,
+        /// The search that failed, when it is about one.
+        query: Option<String>,
     },
     /// Not sent by the engine: the client adds it when the engine's stdout ends.
     #[serde(skip)]
@@ -120,6 +131,18 @@ pub struct SongView {
     pub link: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub title: String,
+    pub artist: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub link: String,
+    /// Set here, not by the engine: the user queued it from this list.
+    #[serde(skip)]
+    pub queued: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,8 +154,15 @@ mod tests {
     #[test]
     fn play_serializes() {
         assert_eq!(
-            json(&Command::Play { query: "x".into() }),
-            r#"{"cmd":"play","query":"x"}"#
+            json(&Command::Play {
+                query: "x".into(),
+                link: "l".into()
+            }),
+            r#"{"cmd":"play","query":"x","link":"l"}"#
+        );
+        assert_eq!(
+            json(&Command::Search { query: "x".into() }),
+            r#"{"cmd":"search","query":"x"}"#
         );
     }
 
@@ -158,6 +188,19 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn results_and_errors_deserialize() {
+        let line = r#"{"event":"results","query":"q","results":[{"title":"t","artist":null,"durationSec":61.5,"link":"l"},{"title":"u","artist":"a","durationSec":null,"link":"m"}]}"#;
+        let Event::Results { query, results } = serde_json::from_str(line).unwrap() else {
+            panic!("not results");
+        };
+        assert_eq!((query.as_str(), results.len()), ("q", 2));
+        assert_eq!(results[0].duration_sec, Some(61.5));
+        assert_eq!(results[1].artist.as_deref(), Some("a"));
+        let e: Event = serde_json::from_str(r#"{"event":"error","message":"m"}"#).unwrap();
+        assert!(matches!(e, Event::Error { query: None, .. }));
     }
 
     #[test]

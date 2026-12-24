@@ -11,6 +11,7 @@ import { startNowPlaying } from "./platform/nowplaying";
 import { Player, PlayerState } from "./player";
 import { Playlist } from "./playlist";
 import { Settings } from "./settings";
+import { searchYoutube } from "./sources";
 
 function main() {
     if (!fs.existsSync(mpvBin())) {
@@ -32,6 +33,7 @@ function main() {
     engine = createEngine({
         player,
         playlists: new Playlist(player),
+        search: searchYoutube,
         send,
         settings,
     });
