@@ -13,6 +13,7 @@ import { Pickers, PlaylistsScreen } from "./screens/playlists";
 import { Help, Screen, SEEK, ScreenContext } from "./screens/screen";
 import { SettingsScreen } from "./screens/settings";
 import { searchYoutube } from "./sources";
+import { cleanTitle, Link, parseLink } from "./links";
 
 const STATE_GLYPH = { queued: "·", preparing: "downloading…", ready: "✓ ready", failed: "✗ failed" } as const;
 
@@ -352,8 +353,21 @@ export class Menu {
         }
     }
 
-    /** Search and let the user choose. Nothing is downloaded here. */
+    /** A pasted link names the song itself: no search, only its title is looked up. */
+    private async linkedSong(link: Link): Promise<{ title: string; link: string } | undefined> {
+        const url = link.video;
+        if (!url) {
+            this.setToast(link.playlist ? "That is a playlist: use Playlists > Import Song List" : "Only YouTube links are supported", "error");
+            return undefined;
+        }
+        const track = await this.busy("loading", "Loading the link...", () => this.player.lookup(url));
+        return { title: cleanTitle(track.title), link: url };
+    }
+
+    /** Search (or take a pasted link) and let the user choose. Nothing is downloaded here. */
     private async pickSong(query: string): Promise<{ title: string; link: string } | undefined> {
+        const pasted = parseLink(query);
+        if (pasted) return this.linkedSong(pasted);
         const results = await this.busy("searching", `Searching ${this.theme.bold(truncate(`"${query}"`, 60))}...`, () => searchYoutube(query));
         if (!results.length) {
             this.setToast(`No results for "${query}"`, "error");

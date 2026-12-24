@@ -164,6 +164,11 @@ export class Player {
         return (await this.fetcher.resolve(keyword)).webUrl;
     }
 
+    /** Metadata of a watch URL. Cached, so playing it afterwards does not resolve it again. */
+    public lookup(url: string): Promise<Track> {
+        return this.fetcher.resolve(url);
+    }
+
     public searchAndPlay(keyword: string, onFinish: () => void): Promise<void> {
         return this.playQuery({ keyword }, onFinish);
     }

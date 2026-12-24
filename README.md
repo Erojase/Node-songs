@@ -20,7 +20,8 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv 
 - **Queue** shows what is next and its download state; enter removes the selected song.
 - On the main menu, `r` cycles repeat (off, all, one) and `s` toggles shuffle. Repeat one replays the song when it ends; `n` still moves on. Turning shuffle off keeps the current order.
 - `n` skips to the next queued song. **Play Song** plays now and keeps the queue; **Play Playlist** replaces the queue with the playlist.
-- **Playlists** also offers shuffle play, removing and moving songs, renaming, deleting (asks first) and importing a text file with one song per line.
+- **Playlists** also offers shuffle play, removing and moving songs, renaming, deleting (asks first) and importing a text file with one song per line or a YouTube playlist URL (up to 500 videos).
+- Wherever a song name is asked for, you can paste a YouTube video link instead.
 - After 3 songs in a row fail to start (for example with no network), the queue stops and keeps the remaining songs; `n` resumes.
 - The current song and the upcoming list are saved to `temp/queue.json` and come back on the next start. Nothing plays by itself; `n` starts the first one.
 - **Offline** lists the songs already downloaded and needs no internet. Enter plays from that song to the end of the list, replacing the queue. Lyrics still need a connection.
