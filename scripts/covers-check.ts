@@ -7,6 +7,10 @@ import { Covers } from "../covers";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const watch = (id: string) => `https://www.youtube.com/watch?v=${id}`;
 const id = (n: number) => `song_${String(n).padStart(6, "0")}`;
+// file work has no fixed duration (a Windows runner takes far more than 30ms), so wait for the result itself
+const until = async (done: () => boolean) => {
+    for (const end = Date.now() + 5000; !done() && Date.now() < end;) await sleep(5);
+};
 const jpeg = (size = 100) => new Uint8Array(size).fill(1).map((b, i) => [0xff, 0xd8, 0xff][i] ?? b);
 
 async function main() {
@@ -29,7 +33,7 @@ async function main() {
     let { covers, found } = start();
     for (let i = 0; i < 3; i++) covers.want(watch(id(1)));
     assert.deepStrictEqual(calls, [], "want() itself does no work");
-    await sleep(30);
+    await until(() => found.length === 1);
     const file = path.join(dir, id(1) + ".jpg");
     assert.deepStrictEqual(calls, [`https://i.ytimg.com/vi/${id(1)}/mqdefault.jpg`]);
     assert.deepStrictEqual(found, [[watch(id(1)), file]]);
@@ -38,7 +42,7 @@ async function main() {
     // the next launch finds it on disk
     ({ covers, found } = start());
     covers.want(watch(id(1)));
-    await sleep(30);
+    await until(() => found.length === 1);
     assert.deepStrictEqual([found.length, calls.length], [1, 1]);
 
     // only YouTube ids reach the network or the disk
@@ -72,7 +76,7 @@ async function main() {
     assert.strictEqual(calls.length, 1);
     answer = () => new Response(jpeg());
     covers.want(watch(id(2)));
-    await sleep(15);
+    await until(() => found.length === 1);
     assert.deepStrictEqual([calls.length, found.length], [2, 1]);
 
     // a bounded folder: the longest unused go first, and the ones of this session stay
@@ -82,7 +86,7 @@ async function main() {
     ({ covers, found } = start({ maxFiles: 8 }));
     covers.want(watch(id(1)));
     for (let n = 20; n < 40; n++) covers.want(watch(id(n)));
-    await sleep(60);
+    await until(() => found.length === 8);
     const names = fs.readdirSync(dir).sort();
     assert.strictEqual(names.length, 8);
     assert.ok(names.includes(id(1) + ".jpg") && !names.includes(id(2) + ".jpg"));
