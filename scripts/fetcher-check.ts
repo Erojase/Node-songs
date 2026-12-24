@@ -54,8 +54,19 @@ async function main() {
     assert.ok((await mk(dir).resolve('hello world')).streamUrl, 'cache persisted to disk');
     await assert.rejects(f.resolve('   '), /Empty/);
 
-    // stale entry keeps id/title but loses streamUrl
+    // a write that dies halfway leaves the previous cache intact
     const cf = path.join(dir, 'search-cache.v4.json');
+    const previous = fs.readFileSync(cf, 'utf8');
+    const realWrite = fs.writeFileSync;
+    fs.writeFileSync = ((file: string, data: string) => {
+        realWrite(file, data.slice(0, data.length / 2));
+        throw new Error('crash mid-write');
+    }) as typeof fs.writeFileSync;
+    try { await f.resolve('another song'); } finally { fs.writeFileSync = realWrite; }
+    assert.strictEqual(fs.readFileSync(cf, 'utf8'), previous);
+    fs.rmSync(`${cf}.part`); // what the crash left behind
+
+    // stale entry keeps id/title but loses streamUrl
     const j = JSON.parse(fs.readFileSync(cf, 'utf8'));
     j['hello world'].at = Date.now() - 2 * 3600e3;
     fs.writeFileSync(cf, JSON.stringify(j));

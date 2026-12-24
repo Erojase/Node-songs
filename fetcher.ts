@@ -94,7 +94,10 @@ export class Fetcher {
             p = this.resolver.resolve(keyword).then(h => toTrack(h, keyword)).then(track => {
                 log('resolve:done', { q: key, source: track.source, title: track.title, partial: track.partial ?? false, dur: track.durationSec, ms: Date.now() - t0 });
                 this.cache[key] = { track, at: Date.now() };
-                try { fs.writeFileSync(this.cacheFile, JSON.stringify(this.cache)); } catch { /* cache is best-effort */ }
+                try { // .part: already skipped by the offline list and eviction if a crash leaves it behind
+                    fs.writeFileSync(`${this.cacheFile}.part`, JSON.stringify(this.cache));
+                    fs.renameSync(`${this.cacheFile}.part`, this.cacheFile);
+                } catch { /* cache is best-effort */ }
                 return track;
             }, e => {
                 log('resolve:fail', { q: key, err: String(e), ms: Date.now() - t0 });
