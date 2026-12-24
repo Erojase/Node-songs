@@ -19,6 +19,7 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv 
 - Queued songs are downloaded one at a time while the current one plays (the next 3 are prepared ahead), so the next song starts instantly.
 - **Queue** shows what is next and its download state; enter removes the selected song.
 - On the main menu, `r` cycles repeat (off, all, one) and `s` toggles shuffle. Repeat one replays the song when it ends; `n` still moves on. Turning shuffle off keeps the current order.
+- **Radio** (Settings → *Radio when queue ends*, off by default): when the queue runs out, up to 10 related songs from YouTube's Mix for the last one are queued, skipping songs in your history. It costs one extra YouTube request per refill, and works only after a YouTube song. Repeat all never runs out, so it never triggers there.
 - `n` skips to the next queued song. **Play Song** plays now and keeps the queue; **Play Playlist** replaces the queue with the playlist.
 - **Playlists** also offers shuffle play, removing and moving songs, renaming, deleting (asks first) and importing a text file with one song per line or a YouTube playlist URL (up to 500 videos).
 - Wherever a song name is asked for, you can paste a YouTube video link instead.

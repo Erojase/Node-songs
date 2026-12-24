@@ -20,6 +20,18 @@ type PlayerLike = Pick<Player, "prepare" | "playPrepared" | "playQuery" | "curre
 
 const LOOKAHEAD = 3; // songs prepared ahead of the current one (a long playlist is not downloaded in one go)
 const MAX_FAILURES = 3; // start failures in a row (no network) before the queue stops
+const RADIO_BATCH = 10; // related songs lined up per refill
+
+export interface Radio {
+    on(): boolean;
+    related(seed: Track): Promise<{ name: string; link: string }[]>;
+    heard(): readonly Track[]; // never picked again
+}
+
+// uploads of one song differ in id and in title noise; "(Live)" or "(Remix)" stay distinct
+const songKey = (title: string) => title.toLowerCase()
+    .replace(/[([][^)\]]*\b(official|video|audio|lyrics?|visualizer|remaster(ed)?|4k|hd)\b[^)\]]*[)\]]/g, "")
+    .replace(/\s+/g, " ").trim();
 
 // A song with a known track goes straight to its file: it is never searched again.
 const item = (label: string, link?: string, track?: Track): QueueItem =>
@@ -47,6 +59,11 @@ export class Queue {
     /** Told about every song that actually started (for the history). */
     public onPlayed: (track: Track) => void = () => { };
 
+    /** Continues with related songs when the queue runs out. */
+    public radio?: Radio;
+
+    private refillGen = 0; // the `gen` with a related lookup in flight
+    private ended = false; // the current song finished during that lookup
     private gen = 0; // bumped on every switch of the current song; stale async work compares against it
     private pumping = false;
     private failures = 0; // consecutive start failures
@@ -101,7 +118,7 @@ export class Queue {
 
     /** Skip to the next song. False when nothing is queued. */
     public next(): boolean {
-        if (!this.upcoming.length && !(this.repeat === "all" && this.current)) return false;
+        if (!this.upcoming.length && !(this.current && (this.repeat === "all" || this.radio?.on()))) return false;
         this.leave(true);
         return true;
     }
@@ -138,7 +155,43 @@ export class Queue {
             if (this.repeat === "all") this.upcoming.push(again);
             else if (this.repeat === "one" && !skipped) this.upcoming.unshift(again);
         }
+        if (!this.upcoming.length && cur?.track && this.radio?.on()) {
+            this.ended ||= !skipped; // a skipped song keeps playing until the next one is found
+            if (this.refillGen !== this.gen) void this.refill(cur.track, this.radio);
+            return;
+        }
         this.advance();
+    }
+
+    // One lookup per refill, never retried. Anything picked meanwhile wins over its result.
+    private async refill(seed: Track, radio: Radio) {
+        const gen = this.gen;
+        this.refillGen = gen;
+        let songs: QueueItem[] = [];
+        let message = "no new related songs";
+        try {
+            const known = [...radio.heard(), seed];
+            const ids = new Set(known.map((t) => t.id));
+            const titles = new Set(known.map((t) => songKey(t.title)));
+            for (const { name, link } of await radio.related(seed)) {
+                const id = link.split("v=")[1];
+                const key = songKey(name);
+                if (ids.has(id) || titles.has(key)) continue;
+                ids.add(id);
+                titles.add(key);
+                songs.push({ label: name, link, state: "queued" });
+                if (songs.length === RADIO_BATCH) break;
+            }
+        } catch (e) {
+            message = (e as Error).message;
+        }
+        if (gen !== this.gen) return;
+        this.refillGen = 0;
+        if (this.upcoming.length) songs = []; // the user queued something
+        else if (!songs.length) this.onError(`radio: ${message}`);
+        this.upcoming.push(...songs);
+        if (this.shuffle) this.mix(0);
+        if (this.upcoming.length || this.ended) this.advance();
     }
 
     public remove(index: number) {
@@ -156,6 +209,7 @@ export class Queue {
     private advance() {
         const item = this.upcoming.shift();
         const gen = ++this.gen;
+        this.ended = false;
         this.current = item;
         this.onChange();
         if (!item) {

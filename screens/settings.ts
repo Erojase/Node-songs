@@ -9,13 +9,14 @@ export class SettingsScreen {
 
     async run(): Promise<void> {
         type NumDef = { kind: 'number'; key: 'cacheSizeMb' | 'cacheAgeDays' | 'streamTtlHours'; label: string; unit: string; hint: string };
-        type BoolDef = { kind: 'boolean'; key: 'progressive'; label: string };
+        type BoolDef = { kind: 'boolean'; key: 'progressive' | 'radio'; label: string };
         type Def = NumDef | BoolDef;
         const defs: Def[] = [
             { kind: 'number',  key: 'cacheSizeMb',    label: 'Audio cache cap',      unit: 'MB',    hint: '0 = unlimited' },
             { kind: 'number',  key: 'cacheAgeDays',   label: 'Cache age limit',      unit: 'days',  hint: '0 = off'       },
             { kind: 'number',  key: 'streamTtlHours', label: 'Stream URL TTL',       unit: 'hours', hint: ''              },
             { kind: 'boolean', key: 'progressive',    label: 'Progressive playback'                                       },
+            { kind: 'boolean', key: 'radio',          label: 'Radio when queue ends'                                      },
         ];
         const t = this.ctx.theme;
         let cursor = 0;
