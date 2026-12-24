@@ -85,15 +85,24 @@ export class PlaylistsScreen {
         this.ctx.setToast(`${shuffle ? "Shuffling" : "Playing"} "${name}" (${songs.length} songs)`);
     }
 
+    /** Put a song that is already known into a playlist the user picks. */
+    async addSongTo(title: string, link?: string): Promise<void> {
+        const name = await this.pickPlaylist("Select playlist");
+        if (name) await this.save(name, title, link);
+    }
+
+    private async save(name: string, title: string, link?: string) {
+        const added = await this.playlist.AddSong(name, title, link);
+        this.ctx.setToast(added ? `"${title}" added to ${name}` : `"${title}" is already in ${name}`);
+    }
+
     private async addSong() {
         const name = await this.pickPlaylist("Select playlist");
         if (!name) return;
         const query = await this.ctx.prompt(`Song to add to ${name}?`);
         if (!query) return;
         const song = await this.ui.pickSong(query);
-        if (!song) return;
-        const added = await this.playlist.AddSong(name, song.title, song.link);
-        this.ctx.setToast(added ? `"${song.title}" added to ${name}` : `"${song.title}" is already in ${name}`);
+        if (song) await this.save(name, song.title, song.link);
     }
 
     private async removeSong() {

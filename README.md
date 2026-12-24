@@ -24,6 +24,7 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv 
 - After 3 songs in a row fail to start (for example with no network), the queue stops and keeps the remaining songs; `n` resumes.
 - The queue lives in memory only; it is empty after a restart.
 - **Offline** lists the songs already downloaded and needs no internet. Enter plays from that song to the end of the list, replacing the queue. Lyrics still need a connection.
+- **History** lists the last 100 songs played, newest first (saved in `history.json`). Choose one to play it again (the queue is kept) or add it to a playlist.
 
 ## Progressive playback (experimental)
 

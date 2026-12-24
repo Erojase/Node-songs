@@ -26,6 +26,9 @@ export class Queue {
     public repeat: RepeatMode = "off";
     public shuffle = false;
 
+    /** Told about every song that actually started (for the history). */
+    public onPlayed: (track: Track) => void = () => { };
+
     private gen = 0; // bumped on every switch of the current song; stale async work compares against it
     private pumping = false;
     private failures = 0; // consecutive start failures
@@ -43,9 +46,9 @@ export class Queue {
         }
     }
 
-    /** Play now, keeping the rest of the queue. */
-    public playNow(label: string, link?: string) {
-        this.upcoming.unshift({ label, link, state: "queued" });
+    /** Play now, keeping the rest of the queue. A known `track` is played as is, never searched again. */
+    public playNow(label: string, link?: string, track?: Track) {
+        this.upcoming.unshift(track ? { label, track, state: "ready", job: Promise.resolve() } : { label, link, state: "queued" });
         this.advance();
     }
 
@@ -143,7 +146,9 @@ export class Queue {
                 item.track ??= this.player.currentTrack;
                 item.state = "ready";
             }
-            if (gen === this.gen) this.failures = 0;
+            if (gen !== this.gen) return;
+            this.failures = 0;
+            if (item.track) this.onPlayed(item.track);
         } catch (e) {
             if (gen !== this.gen) return;
             item.state = "failed";

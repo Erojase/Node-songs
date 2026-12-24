@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import { PassThrough } from "stream";
 import { Input } from "../input";
+import { History } from "../history";
 import { LyricsClient } from "../lyrics";
 import { Menu } from "../menu";
 import { PlayerState } from "../player";
@@ -26,7 +27,8 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     const settings = { get: (k: string) => values[k], set: (k: string, v: unknown) => { values[k] = v; } };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menu-check-"));
     const playlists = new Playlist(player as any, dir);
-    const menu = new Menu(player as any, playlists, input, settings as any);
+    const history = new History(path.join(os.tmpdir(), `menu-check-history-${process.pid}.json`));
+    const menu = new Menu(player as any, playlists, input, settings as any, history);
     void menu.run();
     await tick();
 
@@ -129,6 +131,36 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     assert.ok(frame.includes("words of Two"), "chosen match is shown");
     await press("escape");
     assert.strictEqual(selected(), "Lyrics", "esc leaves lyrics");
+
+    // history: empty, then add a played song to a playlist, then play it again
+    const openHistory = async () => {
+        while (selected() !== "History") await press("down");
+        await press("return");
+    };
+    await openHistory();
+    assert.ok(frame.includes("(empty)"), "empty history");
+    await press("escape");
+    history.add({ id: "audius-1", title: "Old Song", artist: "Band", source: "audius" });
+    history.add({ id: "aaaaaaaaaaa", title: "New Song" });
+    fs.mkdirSync(dir);
+    playlists.CreatePlaylist("kept");
+    await openHistory();
+    assert.ok(frame.indexOf("New Song") < frame.indexOf("Old Song · Band"), "newest first");
+    for (const k of ["return", "down", "return", "return"]) await press(k);
+    await tick();
+    assert.deepStrictEqual(playlists.GetSongs("kept"), [{ name: "New Song", link: "https://www.youtube.com/watch?v=aaaaaaaaaaa" }]);
+    // not a YouTube song: the playlist link comes from a search by title
+    for (const k of ["down", "return", "down", "return", "return"]) await press(k);
+    await tick();
+    assert.deepStrictEqual(playlists.GetSongs("kept")[1], { name: "Old Song", link: "u:Old Song" });
+    let replayed = "";
+    (player as any).playPrepared = async (t: any) => { replayed = t.id; };
+    for (const k of ["return", "return"]) await press(k);
+    await tick();
+    assert.strictEqual(replayed, "audius-1", "play again");
+    await press("escape");
+    assert.strictEqual(selected(), "History", "esc leaves history");
+    fs.rmSync(dir, { recursive: true });
 
     // a lone Esc must not wait for readline's default 500ms
     const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });

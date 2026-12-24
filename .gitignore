@@ -2,6 +2,7 @@
 resources
 temp
 playlists
+history.json*
 # Logs
 logs
 *.log

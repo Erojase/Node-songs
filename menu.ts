@@ -6,8 +6,10 @@ import { Queue } from "./queue";
 import type { Track } from "./fetcher";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
 import type { Settings } from "./settings";
+import { History } from "./history";
+import { HistoryScreen } from "./screens/history";
 import { LyricsScreen } from "./screens/lyrics";
-import { PlaylistsScreen } from "./screens/playlists";
+import { Pickers, PlaylistsScreen } from "./screens/playlists";
 import { Help, Screen, SEEK, ScreenContext } from "./screens/screen";
 import { SettingsScreen } from "./screens/settings";
 import { searchYoutube } from "./sources";
@@ -30,6 +32,7 @@ export class Menu {
     private readonly lyrics: LyricsScreen;
     private readonly playlists: PlaylistsScreen;
     private readonly settingsScreen: SettingsScreen;
+    private readonly historyScreen: HistoryScreen;
 
     private readonly options: [string, string, () => Promise<void>][] = [
         ["Play Song", "search YouTube, pick a result, play it", () => this.playSong()],
@@ -37,13 +40,15 @@ export class Menu {
         ["Add to Queue", "line songs up; they download while others play", () => this.addToQueue()],
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
         ["Playlists", "play, edit and import playlists", () => this.playlists.run()],
+        ["History", "play recent songs again or save them", () => this.historyScreen.run()],
         ["Offline", "play downloaded songs, no internet needed", () => this.playOffline()],
         ["Settings", "cache cap, TTL, and playback options", () => this.settingsScreen.run()],
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings) {
+    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History()) {
         this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"));
+        this.queue.onPlayed = (track) => history.add(track);
         const ctx: ScreenContext = {
             theme: this.theme,
             player,
@@ -56,11 +61,13 @@ export class Menu {
         };
         this.lyrics = new LyricsScreen(ctx);
         this.settingsScreen = new SettingsScreen(ctx, settings);
-        this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, {
+        const pickers: Pickers = {
             select: (title, source, onEnter, enterLabel, start) => this.select(title, source, onEnter, enterLabel, start),
             pickSong: (query) => this.pickSong(query),
             busy: (crumb, text, work) => this.busy(crumb, text, work),
-        });
+        };
+        this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, pickers);
+        this.historyScreen = new HistoryScreen(ctx, history, this.queue, pickers, this.playlists);
     }
 
     private get nowPlaying(): string {
