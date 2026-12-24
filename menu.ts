@@ -7,6 +7,7 @@ import type { Track } from "./fetcher";
 import { bodyRows, buildFrame, helpLine, makeTheme, NowInfo, nowPlayingLines, spinner, truncate } from "./ui";
 import type { Settings } from "./settings";
 import { History } from "./history";
+import { Plays } from "./plays";
 import { youtubeRelated } from "./sources/youtube-ytdlp";
 import { HistoryScreen } from "./screens/history";
 import { LyricsScreen } from "./screens/lyrics";
@@ -35,6 +36,7 @@ export class Menu {
     private readonly playlists: PlaylistsScreen;
     private readonly settingsScreen: SettingsScreen;
     private readonly historyScreen: HistoryScreen;
+    private readonly mostPlayedScreen: HistoryScreen;
 
     private readonly options: [string, string, () => Promise<void>][] = [
         ["Play Song", "search YouTube, pick a result, play it", () => this.playSong()],
@@ -43,14 +45,18 @@ export class Menu {
         ["Queue", "see and edit what plays next", () => this.viewQueue()],
         ["Playlists", "play, edit and import playlists", () => this.playlists.run()],
         ["History", "play recent songs again or save them", () => this.historyScreen.run()],
+        ["Most Played", "the songs you listen to most", () => this.mostPlayedScreen.run()],
         ["Offline", "play downloaded songs, no internet needed", () => this.playOffline()],
         ["Settings", "cache cap, TTL, and playback options", () => this.settingsScreen.run()],
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History(), queueFile?: string) {
+    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History(), queueFile?: string, plays = new Plays()) {
         this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"), Math.random, queueFile);
-        this.queue.onPlayed = (track) => history.add(track);
+        this.queue.onPlayed = (track) => { history.add(track); plays.start(track); };
+        setInterval(() => {
+            if (this.queue.current?.track) plays.tick(this.queue.current.track.id, player.position, player.duration);
+        }, 1000).unref();
         this.queue.radio = { on: () => settings.get("radio"), related: youtubeRelated, heard: () => history.list() };
         const ctx: ScreenContext = {
             theme: this.theme,
@@ -70,14 +76,16 @@ export class Menu {
             busy: (crumb, text, work) => this.busy(crumb, text, work),
         };
         this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, pickers);
-        this.historyScreen = new HistoryScreen(ctx, history, this.queue, pickers, this.playlists);
+        this.historyScreen = new HistoryScreen(ctx, "History", history, this.queue, pickers, this.playlists);
+        this.mostPlayedScreen = new HistoryScreen(ctx, "Most Played", plays, this.queue, pickers, this.playlists);
         const restored = this.queue.upcoming.length;
         if (restored) this.setToast(`Restored ${restored} song${restored > 1 ? "s" : ""} from last time: press n to play`);
     }
 
     private get nowPlaying(): string {
+        // not player.currentTrack: it keeps the last song after the queue ends, and lags on a cold start
         const cur = this.queue.current;
-        return cur?.track?.title ?? this.player.currentTrack?.title ?? cur?.label ?? "";
+        return cur?.track?.title ?? cur?.label ?? "";
     }
 
     /** Skip to the next queued song (`n` key and the OS media controls). */
