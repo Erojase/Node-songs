@@ -1,4 +1,5 @@
 // The GUI protocol: one JSON command per line in, one JSON event per line out.
+import type { Covers } from "./covers";
 import { cleanTitle, parseLink } from "./links";
 import { LyricsCandidate, LyricsClient, parseLrc } from "./lyrics";
 import { Player, PlayerState } from "./player";
@@ -7,7 +8,7 @@ import { Queue, type ItemState, type QueueItem } from "./queue";
 import type { Settings } from "./settings";
 import type { SearchResult } from "./sources/types";
 
-type ItemView = { label: string; state: ItemState };
+type ItemView = { label: string; state: ItemState; link: string | null };
 type ResultView = { title: string; artist: string | null; durationSec: number | null; link: string };
 type LyricsEvent = { event: "lyrics" } & (
     | { status: "waiting" | "loading" | "missing" } // waiting: for the song itself
@@ -15,9 +16,10 @@ type LyricsEvent = { event: "lyrics" } & (
     // title and artist of the record that matched; lines have no time when unsynced, and there are none in an instrumental
     | { status: "ready"; title: string; artist: string; lines: { time: number | null; text: string }[] });
 export type EngineEvent =
-    | { event: "state"; playback: "idle" | "paused" | "playing"; current: (ItemView & { title: string; artist: string | null; link: string | null }) | null;
+    | { event: "state"; playback: "idle" | "paused" | "playing"; current: (ItemView & { title: string; artist: string | null }) | null;
         position: number; duration: number | null; volume: number; upcoming: ItemView[] }
     | { event: "playlists"; playlists: { name: string; songs: { name: string; link: string | null }[] }[] }
+    | { event: "cover"; link: string; path: string } // a local image for every song with that link
     | LyricsEvent
     | { event: "results"; query: string; results: ResultView[] }
     | { event: "error"; message: string; query?: string }; // query: the search that failed
@@ -29,9 +31,13 @@ interface Deps {
     playlists: Playlist;
     lyrics: Pick<LyricsClient, "lookup">;
     search: (query: string) => Promise<SearchResult[]>;
+    covers: Pick<Covers, "want">;
     send: (e: EngineEvent) => void;
     settings?: Pick<Settings, "set">; // keeps the volume for the next launch
 }
+
+// shortcut: covers of the next songs only, later ones are asked for as the queue moves up
+const QUEUE_COVERS = 50;
 
 const PLAYBACK = { [PlayerState.Idle]: "idle", [PlayerState.Paused]: "paused", [PlayerState.Playing]: "playing" } as const;
 
@@ -71,9 +77,9 @@ function index(value: unknown, length: number): number {
     return i;
 }
 
-export function createEngine({ player, playlists, search, lyrics, send, settings }: Deps) {
+export function createEngine({ player, playlists, search, lyrics, covers, send, settings }: Deps) {
     const fail = (message: string) => send({ event: "error", message });
-    const view = (item: QueueItem): ItemView => ({ label: item.label, state: item.state });
+    const view = (item: QueueItem): ItemView => ({ label: item.label, state: item.state, link: item.link ?? item.track?.webUrl ?? null });
 
     function publish() {
         const item = queue.current;
@@ -81,12 +87,13 @@ export function createEngine({ player, playlists, search, lyrics, send, settings
         send({
             event: "state",
             playback: PLAYBACK[player.state],
-            current: item ? { ...view(item), title: track?.title ?? item.label, artist: track?.artist ?? null, link: item.link ?? track?.webUrl ?? null } : null,
+            current: item ? { ...view(item), title: track?.title ?? item.label, artist: track?.artist ?? null } : null,
             position: player.position,
             duration: player.duration ?? null,
             volume: player.volume,
             upcoming: queue.upcoming.map(view),
         });
+        for (const shown of [queue.current, ...queue.upcoming.slice(0, QUEUE_COVERS)]) if (shown) covers.want(view(shown).link);
         followSong();
     }
 
@@ -120,17 +127,16 @@ export function createEngine({ player, playlists, search, lyrics, send, settings
     const queue = new Queue(player, publish, fail);
 
     function sendPlaylists() {
-        send({
-            event: "playlists",
-            playlists: playlists.ListPlaylists().map((name) => {
-                try {
-                    return { name, songs: playlists.GetSongs(name).map((s) => ({ name: s.name, link: s.link ?? null })) };
-                } catch (e) {
-                    fail((e as Error).message); // still listed, so it can be deleted
-                    return { name, songs: [] };
-                }
-            }),
+        const lists = playlists.ListPlaylists().map((name) => {
+            try {
+                return { name, songs: playlists.GetSongs(name).map((s) => ({ name: s.name, link: s.link ?? null })) };
+            } catch (e) {
+                fail((e as Error).message); // still listed, so it can be deleted
+                return { name, songs: [] };
+            }
         });
+        send({ event: "playlists", playlists: lists });
+        for (const { songs } of lists) covers.want(songs.find((s) => s.link)?.link); // it stands for the playlist
     }
 
     /** A pasted link names the song itself: no search, only its title is looked up (as in menu.ts). */
@@ -156,7 +162,9 @@ export function createEngine({ player, playlists, search, lyrics, send, settings
         const answer = await findSongs(query).then(
             (results): EngineEvent => ({ event: "results", query, results }),
             (e: Error): EngineEvent => ({ event: "error", message: e.message, query }));
-        if (run === searches) send(answer); // else a newer search replaced this one
+        if (run !== searches) return; // a newer search replaced this one
+        send(answer);
+        if (answer.event === "results") for (const result of answer.results) covers.want(result.link);
     }
 
     // One playlist command at a time: AddSong rewrites the file after a slow search, so overlaps lose songs.
@@ -170,6 +178,10 @@ export function createEngine({ player, playlists, search, lyrics, send, settings
     async function playlist(cmd: string, c: Record<string, unknown>) {
         if (cmd === "playlists") return sendPlaylists();
         const name = text(c.name, "name");
+        if (cmd === "playlist.covers") { // the GUI opened it
+            for (const song of playlists.GetSongs(name)) covers.want(song.link);
+            return;
+        }
         if (cmd === "playlist.play") {
             const [first, ...rest] = playlists.GetSongs(name);
             if (!first) throw new Error(`Playlist "${name}" is empty`);

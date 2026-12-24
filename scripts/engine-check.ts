@@ -75,7 +75,9 @@ async function main() {
             : title.startsWith("instr") ? [{ ...record, instrumental: true }]
             : [{ ...record, syncedLyrics: "[00:01.50]hello\n[00:04.00]world" }]);
     } });
-    const engine = createEngine({ player, playlists, search, lyrics, send: (e) => events.push(e), settings: { set: (_k, v) => { savedVolume = v; } } });
+    let wanted: string[] = [];
+    const covers = { want: (link?: string | null) => { if (link && !wanted.includes(link)) wanted.push(link); } };
+    const engine = createEngine({ player, playlists, search, lyrics, covers, send: (e) => events.push(e), settings: { set: (_k, v) => { savedVolume = v; } } });
 
     const run = async (command: object | string) => {
         events.length = 0;
@@ -178,6 +180,15 @@ async function main() {
     await run({ cmd: "enqueue", query: "queued", link: watch + "eeeeeeeeeee" });
     assert.deepStrictEqual(state().upcoming.map((i) => i.label), ["queued"]);
     assert.deepStrictEqual(prepared.slice(-2), [{ id: "ddddddddddd" }, { id: "eeeeeeeeeee" }]);
+
+    // covers: the current song first, then the queue; a song searched by name has one once it is found
+    wanted = [];
+    await run({ cmd: "enqueue", query: "by name" });
+    assert.deepStrictEqual(state().upcoming.map((i) => i.link), [watch + "eeeeeeeeeee", "u/by name"]);
+    assert.deepStrictEqual(wanted, [watch + "ddddddddddd", watch + "eeeeeeeeeee", "u/by name"]);
+    wanted = [];
+    await run({ cmd: "search", query: "abba" });
+    assert.deepStrictEqual(wanted, [watch + "aaaaaaaaaaa", watch + "bbbbbbbbbbb"]);
     for (const link of ["https://example.com/?v=x", " ", 5]) {
         await run({ cmd: "enqueue", query: "x", link });
         assert.strictEqual(errors().length, 1, `link ${link}`);
@@ -234,6 +245,16 @@ async function main() {
     assert.deepStrictEqual(playlists.GetSongs("mix").map((s) => s.name), ["first", "second", "third"]);
     await run({ cmd: "playlist.removeSong", name: "mix", index: 2 });
     assert.deepStrictEqual(lists()[0].songs.map((s) => s.name), ["first", "second"]);
+
+    // a list of playlists shows one cover each; the rest wait until the playlist is opened
+    for (const [song, video] of [["third", "33333333333"], ["fourth", "44444444444"]]) await run({ cmd: "playlist.add", name: "mix", song, link: watch + video });
+    wanted = [];
+    await run({ cmd: "playlists" });
+    assert.deepStrictEqual(wanted, [watch + "one"]);
+    await run({ cmd: "playlist.covers", name: "mix" });
+    assert.deepStrictEqual(wanted, [watch + "one", watch + "33333333333", watch + "44444444444"]);
+    assert.deepStrictEqual(events, []);
+    for (const index of [3, 2]) await run({ cmd: "playlist.removeSong", name: "mix", index });
 
     await run({ cmd: "playlist.play", name: "mix" });
     assert.strictEqual(state().current!.label, "first");

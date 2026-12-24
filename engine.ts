@@ -4,6 +4,7 @@ console.log = console.info = console.debug = console.error;
 
 import fs from "fs";
 import { createInterface } from "readline";
+import { Covers } from "./covers";
 import { createEngine, type EngineEvent } from "./engine-core";
 import { Fetcher } from "./fetcher";
 import { LyricsClient } from "./lyrics";
@@ -35,6 +36,7 @@ function main() {
         player,
         playlists: new Playlist(player),
         search: searchYoutube,
+        covers: new Covers((link, file) => send({ event: "cover", link, path: file })),
         lyrics: new LyricsClient(),
         send,
         settings,

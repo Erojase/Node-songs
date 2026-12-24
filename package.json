@@ -7,7 +7,7 @@
     "typecheck": "tsc --noEmit",
     "build": "bash utils/compile.sh",
     "build:engine": "node utils/buildEngine.mjs",
-    "test": "tsc --noEmit && tsx scripts/paths-check.ts && tsx scripts/input-check.ts && tsx scripts/links-check.ts && tsx scripts/menu-check.ts && tsx scripts/ui-check.ts && tsx scripts/lyrics-check.ts && tsx scripts/playlist-check.ts && tsx scripts/mpv-check.ts && tsx scripts/player-check.ts && tsx scripts/preview-check.ts && tsx scripts/progressive-player-check.ts && tsx scripts/hotkeys-check.ts && tsx scripts/fetcher-check.ts && tsx scripts/progressive-check.ts && tsx scripts/queue-check.ts && tsx scripts/engine-check.ts && tsx scripts/history-check.ts && tsx scripts/plays-check.ts && tsx scripts/resolver-check.ts && tsx scripts/search-check.ts && tsx scripts/nowplaying-check.ts"
+    "test": "tsc --noEmit && tsx scripts/paths-check.ts && tsx scripts/input-check.ts && tsx scripts/links-check.ts && tsx scripts/menu-check.ts && tsx scripts/ui-check.ts && tsx scripts/lyrics-check.ts && tsx scripts/playlist-check.ts && tsx scripts/mpv-check.ts && tsx scripts/player-check.ts && tsx scripts/preview-check.ts && tsx scripts/progressive-player-check.ts && tsx scripts/hotkeys-check.ts && tsx scripts/fetcher-check.ts && tsx scripts/progressive-check.ts && tsx scripts/queue-check.ts && tsx scripts/covers-check.ts && tsx scripts/engine-check.ts && tsx scripts/history-check.ts && tsx scripts/plays-check.ts && tsx scripts/resolver-check.ts && tsx scripts/search-check.ts && tsx scripts/nowplaying-check.ts"
   },
   "description": "Terminal music player: YouTube search, wav cache, playlists",
   "dependencies": {
