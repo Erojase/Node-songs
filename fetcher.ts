@@ -179,7 +179,7 @@ export class Fetcher {
     /** Feed a verified range stream to the player while atomically building its cache file. */
     async progressiveFile(track: Track): Promise<ProgressiveFile | undefined> {
         const cached = this.cachedFile(track);
-        if (cached) return undefined;
+        if (cached || this.downloading.has(track.id)) return undefined; // ensureFile joins the download in flight
         if (!track.streamUrl || track.partial || /\.m3u8(?:\?|$)/i.test(track.streamUrl)) return undefined;
 
         const controller = new AbortController();

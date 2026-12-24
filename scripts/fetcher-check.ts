@@ -130,6 +130,12 @@ async function main() {
     const old = new Fetcher({ cacheDir: path.join(tmp, 'c4'), resolver: new Resolver({ full: [{ source: partialSrc, hedgeMs: 0 }] }) });
     assert.ok(await old.preview('slow song'), 'expired entry still gets a preview');
 
+    // progressive playback must not start a second download of a file already being downloaded
+    const busy = { ...pt, id: 'busy1', partial: false, streamUrl: process.env.FAKE_URL };
+    const downloading = old.ensureFile(busy);
+    assert.strictEqual(await old.progressiveFile(busy), undefined, 'no second download while one is in flight');
+    await downloading;
+
     // offline list: full files only, titles from the search cache, id when unknown
     const off = path.join(tmp, 'offline');
     fs.mkdirSync(path.join(off, 'x.ytdlp.part'), { recursive: true });

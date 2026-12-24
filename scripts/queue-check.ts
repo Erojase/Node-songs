@@ -39,6 +39,21 @@ function fake(delay = 20) {
 }
 
 async function main() {
+    // skipping to a song that is still being prepared uses playQuery (preview), not a silent wait
+    {
+        const f = fake(100);
+        const viaQuery: string[] = [];
+        const playQuery = f.player.playQuery;
+        f.player.playQuery = (item, onFinish) => { viaQuery.push(item.keyword ?? item.id!); return playQuery(item, onFinish); };
+        const q = new Queue(f.player, () => { }, () => { });
+        q.add("a"); q.add("b");
+        await sleep(150); // "a" plays, "b" is mid-prepare
+        q.next();
+        await sleep(250);
+        assert.deepStrictEqual(viaQuery, ["a", "b"]);
+        assert.deepStrictEqual(f.log.played, ["a", "b"]);
+    }
+
     // add() starts the first song at once; the rest are prepared while it "plays", one at a time, in order
     let f = fake();
     let errors: string[] = [];
