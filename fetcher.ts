@@ -114,17 +114,14 @@ export class Fetcher {
      */
     async preview(keyword: string): Promise<{ track: Track; file: string } | undefined> {
         try {
-            const key = normalizeQuery(keyword);
-            const pending = this.resolving.get(key);
-            const resolved = this.cache[key]?.track
-                ?? (pending && await Promise.race([pending.catch(() => undefined), new Promise<undefined>(r => setTimeout(r, 600, undefined))]));
+            const resolved = await this.resolve(keyword).catch(() => undefined);
             if (resolved?.partial && resolved.streamUrl) {
                 log('preview:partial', { q: keyword, id: resolved.id, source: resolved.source });
                 const id = `preview-${resolved.id}`; // never matches the full file's `<id>.` prefix in cachedFile
                 const file = this.cachedFile({ ...resolved, id }) ?? await this.fetchStream(resolved.streamUrl, resolved.streamHeaders, id, true);
                 return { track: resolved, file };
             }
-            log('preview:none', { q: keyword, reason: resolved ? 'not_partial' : 'resolve_pending' });
+            log('preview:none', { q: keyword, reason: resolved ? 'not_partial' : 'resolve_failed' });
             return undefined;
         } catch {
             return undefined;

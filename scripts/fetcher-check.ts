@@ -114,6 +114,13 @@ async function main() {
     assert.strictEqual(pf.cachedFile(pt), full);
     assert.ok(!fs.existsSync(pv.file), 'preview is deleted once the full file is downloaded');
 
+    // a resolve slower than the old 600ms cap still yields a preview
+    const slowSrc: Source = { name: 'partial', search: async (q) => { await new Promise(r => setTimeout(r, 900)); return partialSrc.search(q); } };
+    const sf = new Fetcher({ cacheDir: path.join(tmp, 'c4'), resolver: new Resolver({ full: [{ source: slowSrc, hedgeMs: 0 }] }) });
+    const resolving = sf.resolve('slow song');
+    assert.ok(await sf.preview('slow song'), 'preview waits for a pending resolve');
+    await resolving;
+
     // offline list: full files only, titles from the search cache, id when unknown
     const off = path.join(tmp, 'offline');
     fs.mkdirSync(path.join(off, 'x.ytdlp.part'), { recursive: true });
