@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { appDir } from './paths';
+import { appDir, dataDir } from './paths';
 import { Resolver } from './resolver';
 import { defaultResolver } from './sources';
 import { UA } from './sources/http';
@@ -70,7 +70,7 @@ export class Fetcher {
     private readonly settings: Settings;
 
     constructor(opts: { cacheDir?: string; resolver?: Resolver; settings?: Settings } = {}) {
-        this.dir = opts.cacheDir ?? path.join(appDir, 'temp', 'audio');
+        this.dir = opts.cacheDir ?? path.join(dataDir, 'temp', 'audio');
         this.cacheFile = path.join(this.dir, 'search-cache.v4.json'); // v4: tracks retain artist metadata for lyrics matching
         this.resolver = opts.resolver ?? defaultResolver();
         this.settings = opts.settings ?? new Settings();

@@ -1,0 +1,25 @@
+import assert from "assert";
+import path from "path";
+
+process.env.SOUNDBOUND_DATA_DIR = path.join("C:", "Users", "José Pérez", "Soundbound");
+delete process.env.MPV_BIN;
+
+(async () => {
+    const { dataDir } = await import("../paths");
+    const { mpvBin, mpvArgs } = await import("../mpv");
+
+    assert.equal(dataDir, process.env.SOUNDBOUND_DATA_DIR);
+    assert.ok(mpvBin("win32").endsWith(path.join("resources", "mpv", "mpv.exe")));
+    assert.ok(mpvBin("darwin").endsWith(path.join("mpv.app", "Contents", "MacOS", "mpv")));
+
+    const song = path.join(dataDir, "temp", "audio", "a.m4a");
+    const win = mpvArgs("pipe", song, { volume: 50 }, "win32");
+    assert.ok(!win.some((a) => a.startsWith("--macos-")));
+    assert.equal(win[win.length - 1], song);
+    assert.ok(mpvArgs("sock", song, { volume: 50 }, "darwin").includes("--macos-app-activation-policy=prohibited"));
+
+    delete process.env.MPV_AUDIO_FALLBACK;
+    assert.ok(!mpvArgs("sock", song, { volume: 50 }).includes("--audio-fallback-to-null=yes"));
+    process.env.MPV_AUDIO_FALLBACK = "1";
+    assert.ok(mpvArgs("sock", song, { volume: 50 }).includes("--audio-fallback-to-null=yes"));
+})().catch((e) => { console.error(e); process.exit(1); });

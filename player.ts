@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { finished } from 'stream';
 import { Crossfade, crossfade } from './crossfade';
-import { appDir } from './paths';
+import { appDir, dataDir } from './paths';
 import { Fetcher, ProgressiveFile, Track } from './fetcher';
 import { log } from './log';
 import { Mpv } from './mpv';
@@ -45,7 +45,7 @@ interface Pending { failed: boolean }
 interface Streaming { track: Track; file: ProgressiveFile; naturalEnd: boolean; recovering: boolean }
 
 export class Player {
-    private readonly dir = path.join(appDir, 'temp');
+    private readonly dir = path.join(dataDir, 'temp');
     private readonly ytUrlPrefix = 'https://www.youtube.com/watch?v=';
     private readonly onChange: () => void;
     private readonly fetcher: FetcherLike;

@@ -5,8 +5,9 @@ import os from 'os';
 import path from 'path';
 import { appDir } from './paths';
 
-export function mpvBin(): string {
-    return process.env.MPV_BIN ?? path.join(appDir, 'resources', 'mpv.app', 'Contents', 'MacOS', 'mpv');
+export function mpvBin(platform: NodeJS.Platform = process.platform): string {
+    const bundled = platform === 'win32' ? ['mpv', 'mpv.exe'] : ['mpv.app', 'Contents', 'MacOS', 'mpv'];
+    return process.env.MPV_BIN ?? path.join(appDir, 'resources', ...bundled);
 }
 
 /** mpv's volume curve is cubic; this maps the linear UI scale (0-100) onto it. */
@@ -15,6 +16,20 @@ export function mpvVolume(volume: number): number {
 }
 
 export interface MpvOptions { volume: number; start?: number; paused?: boolean; stdin?: NodeJS.ReadableStream }
+
+export function mpvArgs(socketPath: string, source: string, opts: MpvOptions, platform: NodeJS.Platform = process.platform): string[] {
+    const args = [
+        '--no-config', '--no-video', '--no-terminal', `--input-ipc-server=${socketPath}`,
+        '--input-media-keys=no', '--media-controls=no',
+        `--volume=${mpvVolume(opts.volume)}`,
+    ];
+    if (platform === 'darwin') args.push('--macos-app-activation-policy=prohibited');
+    if (process.env.MPV_AUDIO_FALLBACK) args.push('--audio-fallback-to-null=yes'); // CI has no sound card
+    if (opts.start) args.push(`--start=${opts.start}`);
+    if (opts.paused) args.push('--pause');
+    args.push(source); // last, so `pgrep -f <file>` finds it
+    return args;
+}
 
 type Reply = { error: string; data?: unknown } | undefined;
 type Pending = (reply: Reply) => void;
@@ -50,14 +65,7 @@ export class Mpv {
         this.isPaused = opts.paused ?? false;
         this.time = opts.start ?? 0;
 
-        const args = [
-            '--no-config', '--no-video', '--no-terminal', `--input-ipc-server=${this.socketPath}`,
-            '--input-media-keys=no', '--media-controls=no', '--macos-app-activation-policy=prohibited',
-            `--volume=${mpvVolume(opts.volume)}`,
-        ];
-        if (opts.start) args.push(`--start=${opts.start}`);
-        if (opts.paused) args.push('--pause');
-        args.push(source); // last, so `pgrep -f <file>` finds it
+        const args = mpvArgs(this.socketPath, source, opts);
 
         this.proc = spawn(mpvBin(), args, { stdio: [opts.stdin ? 'pipe' : 'ignore', 'ignore', 'ignore'] });
         live.add(this);

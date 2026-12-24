@@ -8,7 +8,7 @@ import { Player } from "./player";
 import { Playlist } from "./playlist";
 import { Fetcher } from "./fetcher";
 import { Settings } from "./settings";
-import { appDir } from "./paths";
+import { dataDir } from "./paths";
 import { startNowPlaying } from "./platform/nowplaying";
 
 async function main() {
@@ -30,7 +30,7 @@ async function main() {
     // Global (other-app-focused) controls. Optional: failures are written to hotkeys.log, never to the raw-mode terminal.
     startHotkeys(player);
 
-    menu = new Menu(player, new Playlist(player), input, settings, undefined, path.join(appDir, "temp", "queue.json"));
+    menu = new Menu(player, new Playlist(player), input, settings, undefined, path.join(dataDir, "temp", "queue.json"));
     await menu.run();
 }
 

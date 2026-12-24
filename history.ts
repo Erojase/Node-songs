@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import type { Track } from "./fetcher";
-import { appDir } from "./paths";
+import { dataDir } from "./paths";
 
 /** The part of a track worth keeping on disk, enough to play it again. */
 export function savable({ id, title, artist, durationSec, webUrl, source, query }: Track): Track {
@@ -15,7 +15,7 @@ export function savable({ id, title, artist, durationSec, webUrl, source, query 
 export class History {
     private tracks: Track[] = [];
 
-    constructor(private readonly file: string = path.join(appDir, "history.json"), private readonly max = 100) {
+    constructor(private readonly file: string = path.join(dataDir, "history.json"), private readonly max = 100) {
         try {
             const data: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
             if (Array.isArray(data)) this.tracks = data.filter((t) => typeof t?.id === "string" && typeof t.title === "string");

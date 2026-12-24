@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { GlobalKeyboardListener } from "node-global-key-listener";
 import type { IGlobalKeyEvent } from "node-global-key-listener";
-import { appDir } from "./paths";
+import { appDir, dataDir } from "./paths";
 
 /** Every plausible name for the media play/pause key (the mac table has none; win/x11 names are from the library tables). */
 export const MEDIA_NAMES = ["VK_MEDIA_PLAY_PAUSE", "MEDIA_PLAY_PAUSE", "KEY_PLAYPAUSE", "KEY_PLAYCD", "KEY_PAUSECD", "kVK_MediaPlayPause", "MEDIA PLAY PAUSE", "PLAY_PAUSE"];
@@ -58,7 +58,7 @@ export function startHotkeys(
     opts: { debug?: boolean } = {},
 ): Result {
     const debug = opts.debug ?? process.env.HOTKEY_DEBUG === "1";
-    const logFile = path.join(appDir, "hotkeys.log");
+    const logFile = path.join(dataDir, "hotkeys.log");
     const log = (msg: string) => { try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`); } catch { /* ignore */ } };
     let gkl: GlobalKeyboardListener | undefined;
     const res: Result = { status: "active", stop() { gkl?.kill(); } };
