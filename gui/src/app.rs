@@ -22,6 +22,9 @@ pub struct App {
     engine: Option<Engine>,
     pub model: Model,
     search: Entity<InputState>,
+    pub new_playlist: Entity<InputState>,
+    /// The playlist whose songs the sidebar shows.
+    pub open_playlist: Option<String>,
     pub seek: Entity<SliderState>,
     pub volume: Entity<SliderState>,
     /// True while the user drags a slider, so engine updates do not move it.
@@ -36,6 +39,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search for a song…"));
+        let new_playlist = cx.new(|cx| InputState::new(window, cx).placeholder("New playlist…"));
         let seek = cx.new(|_| SliderState::new());
         let volume = cx.new(|_| SliderState::new().max(100.));
 
@@ -44,6 +48,16 @@ impl App {
                 app.submit(|query| Command::Play { query }, window, cx);
             }
         })
+        .detach();
+        cx.subscribe_in(
+            &new_playlist,
+            window,
+            |app, _, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    app.create_playlist(window, cx);
+                }
+            },
+        )
         .detach();
         cx.subscribe(&seek, |app, _, e: &SliderEvent, cx| {
             app.seeking = matches!(e, SliderEvent::Change(_));
@@ -77,7 +91,9 @@ impl App {
 
         let mut model = Model::default();
         let engine = match engine {
-            Ok((engine, mut events)) => {
+            Ok((mut engine, mut events)) => {
+                // A dead engine is reported by the `Closed` event.
+                let _ = engine.send(&Command::Playlists);
                 cx.spawn_in(window, async move |app, cx| {
                     while let Some(event) = events.next().await {
                         let applied =
@@ -101,6 +117,8 @@ impl App {
             engine,
             model,
             search,
+            new_playlist,
+            open_playlist: None,
             seek,
             volume,
             seeking: false,
@@ -109,7 +127,9 @@ impl App {
     }
 
     fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        self.model.apply(event);
+        if self.model.apply(event) {
+            self.send(Command::Playlists, cx);
+        }
         if let Some(state) = &self.model.state {
             if !self.seeking {
                 let (max, at) = (state.duration.unwrap_or(0.) as f32, state.position as f32);
@@ -128,11 +148,12 @@ impl App {
     }
 
     pub fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.model.sent(&command);
+        cx.notify();
         if let Some(engine) = &mut self.engine
             && engine.send(&command).is_err()
         {
             self.model.closed = true;
-            cx.notify();
         }
     }
 
@@ -141,6 +162,18 @@ impl App {
             .state
             .as_ref()
             .map_or(Playback::Idle, |s| s.playback)
+    }
+
+    pub fn create_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.closed {
+            return;
+        }
+        let Some(name) = model::query(&self.new_playlist.read(cx).value()) else {
+            return;
+        };
+        self.send(Command::PlaylistCreate { name }, cx);
+        self.new_playlist
+            .update(cx, |s, cx| s.set_value("", window, cx));
     }
 
     fn submit(
@@ -224,7 +257,20 @@ impl Render for App {
                         ),
                 )
             })
-            .child(self.queue_view(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.playlist_view(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(self.queue_view(cx)),
+                    ),
+            )
             .child(self.player_bar(cx))
     }
 }

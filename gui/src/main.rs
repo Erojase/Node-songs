@@ -9,7 +9,7 @@ mod app;
 mod engine;
 mod model;
 mod player_bar;
-#[allow(dead_code)] // playlist commands are sent by the playlists sidebar
+mod playlist_view;
 mod protocol;
 mod queue_view;
 

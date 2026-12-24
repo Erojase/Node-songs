@@ -1,27 +1,45 @@
 //! What the window shows, built from engine events. No UI types here.
 
-use crate::protocol::{Event, PlaylistView, StateEvent};
+use crate::protocol::{Command, Event, PlaylistView, StateEvent};
 
 #[derive(Default)]
 pub struct Model {
     pub state: Option<StateEvent>,
-    #[allow(dead_code)] // read by the playlists sidebar
     pub playlists: Vec<PlaylistView>,
     pub error: Option<String>,
     pub closed: bool,
+    /// A song removal is in flight. Removal is by index, so a second click could hit the wrong song.
+    pub removing: bool,
+    adding: bool,
 }
 
 impl Model {
-    pub fn apply(&mut self, e: Event) {
+    pub fn sent(&mut self, command: &Command) {
+        match command {
+            Command::PlaylistAdd { .. } => self.adding = true,
+            Command::PlaylistRemoveSong { .. } => self.removing = true,
+            _ => {}
+        }
+    }
+
+    /// Returns true when the playlists must be requested again: a failed add may
+    /// still have created the playlist. Only once, so a failing refresh cannot loop.
+    pub fn apply(&mut self, e: Event) -> bool {
         match e {
             Event::State(state) => self.state = Some(state),
-            Event::Playlists { playlists } => self.playlists = playlists,
+            Event::Playlists { playlists } => {
+                self.playlists = playlists;
+                self.removing = false;
+            }
             Event::Error { message } => {
                 eprintln!("engine error: {message}");
                 self.error = Some(friendly_error(&message));
+                self.removing = false;
+                return std::mem::take(&mut self.adding);
             }
             Event::Closed => self.closed = true,
         }
+        false
     }
 }
 
@@ -42,9 +60,8 @@ pub fn friendly_error(message: &str) -> String {
         })
     };
     // Engine messages already written for the user; anything else unmatched is technical.
-    const PLAIN: [&str; 5] = [
+    const PLAIN: [&str; 4] = [
         "Nothing queued after this song",
-        "Invalid playlist name",
         "Playlist \"",
         "No playlist \"",
         "Already in \"",
@@ -72,6 +89,14 @@ pub fn friendly_error(message: &str) -> String {
         couldnt("play", Some(label).filter(|l| *l != "radio"))
     } else if message.starts_with("yt-dlp ") {
         couldnt("play", None)
+    } else if message == "Invalid playlist name" {
+        "Playlist names can only use letters without accents, numbers, spaces, - and _ (up to 64)."
+            .to_string()
+    } else if let Some(name) = message
+        .strip_prefix("Playlist \"")
+        .and_then(|rest| rest.strip_suffix("\" is corrupt"))
+    {
+        format!("Playlist \"{name}\" is damaged. Delete it and create it again.")
     } else if PLAIN.iter().any(|start| message.starts_with(start)) {
         message.lines().next().unwrap_or_default().to_string()
     } else {
@@ -177,6 +202,77 @@ mod tests {
         }
         let long = format!("Already in \"{}\"", "é".repeat(500));
         assert_eq!(friendly_error(&long).chars().count(), 160);
+    }
+
+    fn playlists(json: &str) -> Event {
+        serde_json::from_str(&format!(r#"{{"event":"playlists","playlists":{json}}}"#)).unwrap()
+    }
+
+    fn failed() -> Event {
+        Event::Error {
+            message: "boom".into(),
+        }
+    }
+
+    #[test]
+    fn second_playlists_event_replaces_the_first() {
+        let mut m = Model::default();
+        m.apply(playlists(
+            r#"[{"name":"a","songs":[]},{"name":"b","songs":[]}]"#,
+        ));
+        m.apply(playlists(r#"[{"name":"c","songs":[]}]"#));
+        assert_eq!(m.playlists.len(), 1);
+        assert_eq!(m.playlists[0].name, "c");
+    }
+
+    #[test]
+    fn failed_add_asks_for_the_playlists_once() {
+        let mut m = Model::default();
+        assert!(!m.apply(failed()));
+        m.sent(&Command::PlaylistAdd {
+            name: "a".into(),
+            song: "s".into(),
+            link: None,
+        });
+        assert!(m.apply(failed()));
+        // A damaged playlist makes the refresh itself fail: it must not loop.
+        assert!(!m.apply(failed()));
+    }
+
+    #[test]
+    fn one_song_removal_at_a_time() {
+        let remove = Command::PlaylistRemoveSong {
+            name: "a".into(),
+            index: 0,
+        };
+        let mut m = Model::default();
+        m.sent(&remove);
+        assert!(m.removing);
+        m.apply(playlists("[]"));
+        assert!(!m.removing);
+        m.sent(&remove);
+        m.apply(failed());
+        assert!(!m.removing);
+    }
+
+    #[test]
+    fn playlist_errors_read_well() {
+        for plain in [
+            r#"Playlist "a" already exists"#,
+            r#"Playlist "a" is empty"#,
+            r#"No playlist "a""#,
+            r#"Already in "a""#,
+        ] {
+            assert_eq!(friendly_error(plain), plain);
+        }
+        assert_eq!(
+            friendly_error("Invalid playlist name"),
+            "Playlist names can only use letters without accents, numbers, spaces, - and _ (up to 64)."
+        );
+        assert_eq!(
+            friendly_error(r#"Playlist "a" is corrupt"#),
+            r#"Playlist "a" is damaged. Delete it and create it again."#
+        );
     }
 
     #[test]

@@ -99,6 +99,7 @@ pub struct ItemView {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Current {
+    #[allow(dead_code)] // sent by the engine, not shown
     pub label: String,
     pub state: ItemState,
     pub title: String,
@@ -115,6 +116,7 @@ pub struct PlaylistView {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SongView {
     pub name: String,
+    #[allow(dead_code)] // sent by the engine, not shown
     pub link: Option<String>,
 }
 
