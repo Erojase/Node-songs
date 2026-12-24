@@ -21,7 +21,7 @@ Choices made by the planner (**correct these before execution**):
 - One dark window. Playlists in a left sidebar, a search box on top, the queue in the middle, a player bar at the bottom (play/pause, next, seek, volume).
 - Search plays the single best match, as the terminal app does. There is no list of results.
 - Playlists: create, play, add the current song, remove a song, delete.
-- Not in this version: lyrics, settings, playlist import/rename/reorder, media keys, global hotkeys, progressive playback, album art, auto-update, code signing, Linux, a macOS app bundle.
+- Not in this version: settings, playlist import/rename/reorder, media keys, global hotkeys, progressive playback, album art, auto-update, code signing, Linux, a macOS app bundle.
 - The terminal app keeps working unchanged.
 - Windows x64 only. Windows builds come from GitHub Actions because development is on macOS.
 

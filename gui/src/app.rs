@@ -15,8 +15,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Styled, Task, Window, assets::IconName, div,
-    prelude::FluentBuilder, px,
+    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, Styled, Task, Window,
+    assets::IconName, div, prelude::FluentBuilder, px,
 };
 use std::time::Duration;
 
@@ -37,6 +37,11 @@ pub struct App {
     /// True while the user drags a slider, so engine updates do not move it.
     pub seeking: bool,
     changing_volume: bool,
+    pub lyrics_scroll: ScrollHandle,
+    /// False once the user scrolls the lyrics, until they ask to follow the song or it changes.
+    pub lyrics_follow: bool,
+    /// The highlighted line.
+    pub lyric_line: Option<usize>,
     /// Clears the error message. Replacing it cancels the previous timer.
     error_timer: Option<Task<()>>,
 }
@@ -134,6 +139,9 @@ impl App {
             volume,
             seeking: false,
             changing_volume: false,
+            lyrics_scroll: ScrollHandle::new(),
+            lyrics_follow: true,
+            lyric_line: None,
             error_timer: None,
         }
     }
@@ -153,9 +161,16 @@ impl App {
             Event::Results { query, .. } => Some(query.clone()),
             _ => None,
         };
+        let new_lyrics = matches!(event, Event::Lyrics(_));
         if self.model.apply(event) {
             self.send(Command::Playlists, cx);
         }
+        if new_lyrics {
+            self.lyrics_follow = true;
+            self.lyric_line = None;
+            self.scroll_to_lyric();
+        }
+        self.follow_lyrics();
         if let Some(name) = self.model.created.take()
             && model::query(&self.new_playlist.read(cx).value()) == Some(name)
         {
@@ -216,9 +231,13 @@ impl App {
         self.send(Command::PlaylistCreate { name }, cx);
     }
 
-    /// Leaves the search results for the current song and the queue.
+    /// Leaves the search results, or else the lyrics.
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.model.close_search();
+        if self.model.browsing() {
+            self.model.close_search();
+        } else {
+            self.send(Command::Lyrics { open: false }, cx);
+        }
         self.keep_focus(window, cx);
         cx.notify();
     }
@@ -236,9 +255,17 @@ impl App {
     /// Escape goes back. Space plays and pauses, unless it is being typed or a focused control uses it.
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &e.keystroke;
-        if key.key == "escape" && self.model.browsing() {
+        if key.key == "escape" && (self.model.browsing() || self.model.lyrics_shown()) {
             cx.stop_propagation();
             self.go_back(window, cx);
+            return;
+        }
+        if self.model.lyrics_shown()
+            && self.focus.is_focused(window)
+            && self.scroll_lyrics(&key.key)
+        {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if key.key != "space" || key.modifiers.modified() || e.is_held {
@@ -332,6 +359,9 @@ impl Render for App {
                             .map(|el| {
                                 if self.model.browsing() {
                                     return el.child(self.results_view(cx));
+                                }
+                                if let Some(lyrics) = &self.model.lyrics {
+                                    return el.child(self.lyrics_view(lyrics, cx));
                                 }
                                 el.child(self.now_playing(window, cx))
                                     .when(!self.model.empty(), |el| el.child(self.queue_view(cx)))

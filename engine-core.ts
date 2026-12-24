@@ -1,5 +1,6 @@
 // The GUI protocol: one JSON command per line in, one JSON event per line out.
 import { cleanTitle, parseLink } from "./links";
+import { LyricsCandidate, LyricsClient, parseLrc } from "./lyrics";
 import { Player, PlayerState } from "./player";
 import type { Playlist } from "./playlist";
 import { Queue, type ItemState, type QueueItem } from "./queue";
@@ -8,10 +9,16 @@ import type { SearchResult } from "./sources/types";
 
 type ItemView = { label: string; state: ItemState };
 type ResultView = { title: string; artist: string | null; durationSec: number | null; link: string };
+type LyricsEvent = { event: "lyrics" } & (
+    | { status: "waiting" | "loading" | "missing" } // waiting: for the song itself
+    | { status: "failed"; message: string }
+    // title and artist of the record that matched; lines have no time when unsynced, and there are none in an instrumental
+    | { status: "ready"; title: string; artist: string; lines: { time: number | null; text: string }[] });
 export type EngineEvent =
     | { event: "state"; playback: "idle" | "paused" | "playing"; current: (ItemView & { title: string; artist: string | null; link: string | null }) | null;
         position: number; duration: number | null; volume: number; upcoming: ItemView[] }
     | { event: "playlists"; playlists: { name: string; songs: { name: string; link: string | null }[] }[] }
+    | LyricsEvent
     | { event: "results"; query: string; results: ResultView[] }
     | { event: "error"; message: string; query?: string }; // query: the search that failed
 
@@ -20,6 +27,7 @@ export type EnginePlayer = Pick<Player, "prepare" | "playPrepared" | "playQuery"
 interface Deps {
     player: EnginePlayer;
     playlists: Playlist;
+    lyrics: Pick<LyricsClient, "lookup">;
     search: (query: string) => Promise<SearchResult[]>;
     send: (e: EngineEvent) => void;
     settings?: Pick<Settings, "set">; // keeps the volume for the next launch
@@ -45,6 +53,17 @@ function songLink(value: unknown): string | undefined {
     return video;
 }
 
+function lyricsView(best: LyricsCandidate | undefined): LyricsEvent {
+    if (!best) return { event: "lyrics", status: "missing" };
+    const { trackName: title, artistName: artist, syncedLyrics, plainLyrics, instrumental } = best.record;
+    let lines: { time: number | null; text: string }[] = parseLrc(syncedLyrics ?? "").map((l) => ({ time: l.timeMs / 1000, text: l.text }));
+    const plain = plainLyrics?.trim();
+    if (instrumental) lines = [];
+    else if (!lines.length && plain) lines = plain.split(/\r?\n/).map((text) => ({ time: null, text }));
+    else if (!lines.length) return { event: "lyrics", status: "missing" };
+    return { event: "lyrics", status: "ready", title, artist, lines };
+}
+
 // Queue.remove uses splice, where -1 would drop the last song.
 function index(value: unknown, length: number): number {
     const i = num(value, "index");
@@ -52,7 +71,7 @@ function index(value: unknown, length: number): number {
     return i;
 }
 
-export function createEngine({ player, playlists, search, send, settings }: Deps) {
+export function createEngine({ player, playlists, search, lyrics, send, settings }: Deps) {
     const fail = (message: string) => send({ event: "error", message });
     const view = (item: QueueItem): ItemView => ({ label: item.label, state: item.state });
 
@@ -68,6 +87,34 @@ export function createEngine({ player, playlists, search, send, settings }: Deps
             volume: player.volume,
             upcoming: queue.upcoming.map(view),
         });
+        followSong();
+    }
+
+    // While the GUI shows lyrics, they are looked up for every new current song.
+    let lyricsOpen = false;
+    let lyricsFor: string | undefined;
+    let lyricsAbort: AbortController | undefined;
+    function followSong() {
+        const track = queue.current?.track;
+        if (!lyricsOpen || lyricsFor === (track?.id ?? "")) return;
+        lyricsFor = track?.id ?? "";
+        lyricsAbort?.abort();
+        if (!track) return send({ event: "lyrics", status: "waiting" });
+        const { signal } = lyricsAbort = new AbortController();
+        send({ event: "lyrics", status: "loading" });
+        // shortcut: takes the best match, add a chooser (as in screens/lyrics.ts) if wrong lyrics show up often
+        void lyrics.lookup(track, signal).then((found) => lyricsView(found[0]))
+            .catch((e): LyricsEvent => ({ event: "lyrics", status: "failed", message: e instanceof Error ? e.message : String(e) }))
+            .then((answer) => { if (!signal.aborted) send(answer); }); // aborted: another song, or closed
+    }
+
+    /** Opening again looks them up again, which is how the GUI retries. */
+    function showLyrics(open: unknown) {
+        if (typeof open !== "boolean") throw new Error(`"open" must be true or false`);
+        lyricsOpen = open;
+        lyricsFor = undefined;
+        lyricsAbort?.abort();
+        followSong();
     }
 
     const queue = new Queue(player, publish, fail);
@@ -149,6 +196,7 @@ export function createEngine({ player, playlists, search, send, settings }: Deps
         if (cmd === "play") queue.playNow(text(c.query, "query"), songLink(c.link));
         else if (cmd === "enqueue") queue.add(text(c.query, "query"), songLink(c.link));
         else if (cmd === "search") await sendResults(text(c.query, "query"));
+        else if (cmd === "lyrics") showLyrics(c.open);
         else if (cmd === "toggle") { player.play_pause(); publish(); }
         else if (cmd === "next") { if (!queue.next()) throw new Error("Nothing queued after this song"); }
         else if (cmd === "seek") { player.seek(num(c.seconds, "seconds")); publish(); }

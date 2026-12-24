@@ -6,6 +6,7 @@ import fs from "fs";
 import { createInterface } from "readline";
 import { createEngine, type EngineEvent } from "./engine-core";
 import { Fetcher } from "./fetcher";
+import { LyricsClient } from "./lyrics";
 import { mpvBin } from "./mpv";
 import { startNowPlaying } from "./platform/nowplaying";
 import { Player, PlayerState } from "./player";
@@ -34,6 +35,7 @@ function main() {
         player,
         playlists: new Playlist(player),
         search: searchYoutube,
+        lyrics: new LyricsClient(),
         send,
         settings,
     });

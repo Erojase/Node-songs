@@ -11,13 +11,12 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, assets::IconName, div, prelude::FluentBuilder, px,
 };
 
 impl App {
     pub fn results_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let searching = self.model.searching.as_ref();
         let results = self.model.results.as_ref().filter(|_| searching.is_none());
         let heading = match (searching, results) {
@@ -29,33 +28,7 @@ impl App {
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .px_4()
-                    .py_2()
-                    .gap_2()
-                    .child(
-                        Button::new("close-results")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::ArrowLeft))
-                            .label("Back")
-                            .tooltip("Back to the current song (Esc)")
-                            .on_click(cx.listener(|app, _, window, cx| app.go_back(window, cx))),
-                    )
-                    .when(searching.is_some(), |el| {
-                        el.child(Spinner::new().color(muted).small())
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(heading),
-                    ),
-            )
+            .child(self.back_bar(heading, searching.is_some(), cx))
             .when_some(results, |el, results| {
                 let songs = results.songs.iter().enumerate();
                 el.child(
@@ -70,6 +43,34 @@ impl App {
                         .children(songs.map(|(index, song)| self.result_row(index, song, cx))),
                 )
             })
+    }
+
+    /// The top row of a view that covers the current song.
+    pub fn back_bar(&self, heading: String, loading: bool, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .flex_shrink_0()
+            .px_4()
+            .py_2()
+            .gap_2()
+            .child(
+                Button::new("back-to-song")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ArrowLeft))
+                    .label("Back")
+                    .tooltip("Back (Esc)")
+                    .on_click(cx.listener(|app, _, window, cx| app.go_back(window, cx))),
+            )
+            .when(loading, |el| el.child(Spinner::new().color(muted).small()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading),
+            )
     }
 
     fn result_row(&self, index: usize, song: &SearchResult, cx: &mut Context<Self>) -> AnyElement {

@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::model::format_time;
 use crate::protocol::{Command, Playback};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     slider::Slider,
@@ -82,6 +82,14 @@ impl App {
                 div()
                     .w(px(44.))
                     .child(duration.map_or("--:--".to_string(), format_time)),
+            )
+            .child(
+                Button::new("lyrics")
+                    .ghost()
+                    .label("Lyrics")
+                    .selected(self.model.lyrics_shown())
+                    .disabled(closed)
+                    .on_click(cx.listener(|app, _, window, cx| app.toggle_lyrics(window, cx))),
             )
             .child(Icon::new(IconName::Volume2))
             .child(

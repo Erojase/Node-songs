@@ -4,6 +4,7 @@ use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
 
 mod app;
 mod engine;
+mod lyrics_view;
 mod model;
 mod now_playing;
 mod player_bar;

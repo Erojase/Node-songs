@@ -5,6 +5,7 @@ import os from "os";
 import path from "path";
 import { createEngine, type EngineEvent, type EnginePlayer } from "../engine-core";
 import type { Track } from "../fetcher";
+import { LyricsClient } from "../lyrics";
 import { PlayerState } from "../player";
 import { Playlist } from "../playlist";
 import type { SearchResult } from "../sources/types";
@@ -61,7 +62,20 @@ async function main() {
         if (query.endsWith("down")) throw new Error("offline");
         return [{ id: "aaaaaaaaaaa", title: `${query} (Official Video)`, artist: "Band", durationSec: 200 }, { id: "bbbbbbbbbbb", title: "live" }];
     };
-    const engine = createEngine({ player, playlists, search, send: (e) => events.push(e), settings: { set: (_k, v) => { savedVolume = v; } } });
+    // LRCLIB knows one record per song, named like it; "slow" ones answer late and "down" ones fail
+    let lyricsCalls = 0;
+    const lyrics = new LyricsClient({ fetcher: async (input, init) => {
+        lyricsCalls++;
+        const title = new URL(String(input)).searchParams.get("q")!;
+        if (title.startsWith("slow")) await new Promise((r) => { setTimeout(r, 20); init!.signal!.addEventListener("abort", r); });
+        if (title.startsWith("down")) throw new Error("offline");
+        const record = { id: 1, trackName: title, artistName: "Band" };
+        return Response.json(title.startsWith("unknown") ? []
+            : title.startsWith("plain") ? [{ ...record, plainLyrics: "one\n\ntwo\n" }]
+            : title.startsWith("instr") ? [{ ...record, instrumental: true }]
+            : [{ ...record, syncedLyrics: "[00:01.50]hello\n[00:04.00]world" }]);
+    } });
+    const engine = createEngine({ player, playlists, search, lyrics, send: (e) => events.push(e), settings: { set: (_k, v) => { savedVolume = v; } } });
 
     const run = async (command: object | string) => {
         events.length = 0;
@@ -113,7 +127,7 @@ async function main() {
     assert.strictEqual(state().volume, 20);
     assert.strictEqual(savedVolume, 20);
 
-    for (const bad of ["not json", "null", { cmd: "nope" }, { cmd: "play", query: "   " }, { cmd: "search", query: " " },
+    for (const bad of ["not json", "null", { cmd: "nope" }, { cmd: "play", query: "   " }, { cmd: "search", query: " " }, { cmd: "lyrics" },
         { cmd: "playlist.create", name: "../x" }, { cmd: "seek", seconds: "1" }, { cmd: "volume" }]) {
         await run(bad); // handle() must not reject
         assert.strictEqual(events.length, 1, JSON.stringify(bad));
@@ -169,6 +183,47 @@ async function main() {
         assert.strictEqual(errors().length, 1, `link ${link}`);
         assert.strictEqual(events.length, 1);
     }
+
+    // lyrics: nothing is fetched until the GUI opens them, then they follow the song
+    const shown = () => events.filter((e) => e.event === "lyrics") as Extract<EngineEvent, { event: "lyrics" }>[];
+    const synced = (title: string) => ({ event: "lyrics", status: "ready", title, artist: "Band", lines: [{ time: 1.5, text: "hello" }, { time: 4, text: "world" }] });
+    await run({ cmd: "play", query: "song a" });
+    assert.strictEqual(lyricsCalls, 0);
+    await run({ cmd: "lyrics", open: true });
+    assert.deepStrictEqual(events, [{ event: "lyrics", status: "loading" }, synced("song a")]);
+    await run({ cmd: "toggle" });
+    assert.deepStrictEqual(shown(), [], "only a new song looks them up again");
+    await run({ cmd: "play", query: "plain" });
+    assert.deepStrictEqual(shown().map((e) => e.status), ["waiting", "loading", "ready"]);
+    assert.deepStrictEqual(shown().at(-1), { event: "lyrics", status: "ready", title: "plain", artist: "Band",
+        lines: [{ time: null, text: "one" }, { time: null, text: "" }, { time: null, text: "two" }] });
+    await run({ cmd: "play", query: "instrumental" });
+    assert.deepStrictEqual(shown().at(-1), { event: "lyrics", status: "ready", title: "instrumental", artist: "Band", lines: [] });
+    await run({ cmd: "play", query: "unknown" });
+    assert.deepStrictEqual(shown().at(-1), { event: "lyrics", status: "missing" });
+    await run({ cmd: "play", query: "down" });
+    assert.deepStrictEqual(shown().at(-1), { event: "lyrics", status: "failed", message: "offline" });
+    assert.deepStrictEqual(errors(), []);
+    await run({ cmd: "lyrics", open: true }); // try again
+    assert.deepStrictEqual(shown().map((e) => e.status), ["loading", "failed"]);
+
+    // the answer for the previous song never arrives
+    events.length = 0;
+    await engine.handle('{"cmd":"play","query":"slow song"}');
+    await sleep(10);
+    assert.strictEqual(shown().at(-1)!.status, "loading");
+    await run({ cmd: "play", query: "song b" });
+    await sleep(20);
+    assert.deepStrictEqual(shown().filter((e) => e.status === "ready" || e.status === "failed"), [synced("song b")]);
+    await run({ cmd: "play", query: "slow song" });
+    await run({ cmd: "play", query: "song b" });
+    const calls = lyricsCalls;
+    await run({ cmd: "lyrics", open: true });
+    assert.deepStrictEqual(shown().at(-1), synced("song b"));
+    assert.strictEqual(lyricsCalls, calls, "kept for the session");
+    await run({ cmd: "lyrics", open: false });
+    await run({ cmd: "play", query: "song c" });
+    assert.deepStrictEqual([shown(), lyricsCalls], [[], calls]);
 
     await run({ cmd: "playlist.create", name: "mix" });
     assert.deepStrictEqual(lists(), [{ name: "mix", songs: [] }]);

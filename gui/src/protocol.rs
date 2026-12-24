@@ -16,6 +16,10 @@ pub enum Command {
         query: String,
         link: String,
     },
+    /// Opening again is how to retry.
+    Lyrics {
+        open: bool,
+    },
     Toggle,
     Next,
     Seek {
@@ -61,6 +65,7 @@ pub enum Event {
     Playlists {
         playlists: Vec<PlaylistView>,
     },
+    Lyrics(Lyrics),
     Results {
         query: String,
         results: Vec<SearchResult>,
@@ -129,6 +134,32 @@ pub struct SongView {
     pub name: String,
     #[allow(dead_code)] // sent by the engine, not shown
     pub link: Option<String>,
+}
+
+/// The lyrics of the current song, sent while they are open.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum Lyrics {
+    /// For the song itself to be found, or for one to play.
+    Waiting,
+    Loading,
+    Missing,
+    Failed {
+        message: String,
+    },
+    /// Without lines the song is instrumental.
+    Ready {
+        title: String,
+        artist: String,
+        lines: Vec<LyricLine>,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LyricLine {
+    /// In seconds; unknown in unsynced lyrics.
+    pub time: Option<f64>,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -201,6 +232,31 @@ mod tests {
         assert_eq!(results[1].artist.as_deref(), Some("a"));
         let e: Event = serde_json::from_str(r#"{"event":"error","message":"m"}"#).unwrap();
         assert!(matches!(e, Event::Error { query: None, .. }));
+    }
+
+    #[test]
+    fn lyrics_round_trip() {
+        assert_eq!(
+            json(&Command::Lyrics { open: true }),
+            r#"{"cmd":"lyrics","open":true}"#
+        );
+        let parse = |rest: &str| {
+            let line = format!(r#"{{"event":"lyrics","status":{rest}}}"#);
+            match serde_json::from_str(&line).unwrap() {
+                Event::Lyrics(lyrics) => lyrics,
+                e => panic!("{e:?}"),
+            }
+        };
+        assert!(matches!(parse(r#""waiting""#), Lyrics::Waiting));
+        assert!(matches!(parse(r#""missing""#), Lyrics::Missing));
+        assert!(matches!(
+            parse(r#""failed","message":"m""#),
+            Lyrics::Failed { .. }
+        ));
+        let ready = r#""ready","title":"t","artist":"a","lines":[{"time":1.5,"text":"x"},{"time":null,"text":""}]"#;
+        assert!(
+            matches!(parse(ready), Lyrics::Ready { lines, .. } if lines[0].time == Some(1.5) && lines[1].time.is_none())
+        );
     }
 
     #[test]

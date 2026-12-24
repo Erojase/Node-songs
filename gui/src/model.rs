@@ -1,7 +1,7 @@
 //! What the window shows, built from engine events. No UI types here.
 
 use crate::protocol::{
-    Command, Event, ItemState, Playback, PlaylistView, SearchResult, StateEvent,
+    Command, Event, ItemState, LyricLine, Lyrics, Playback, PlaylistView, SearchResult, StateEvent,
 };
 
 pub struct Results {
@@ -27,6 +27,8 @@ pub struct Model {
     pub searching: Option<String>,
     /// The songs to choose from, until one plays or the user goes back.
     pub results: Option<Results>,
+    /// Set while the lyrics are open, even under a search.
+    pub lyrics: Option<Lyrics>,
 }
 
 impl Model {
@@ -36,6 +38,7 @@ impl Model {
             Command::PlaylistCreate { name } => self.creating = Some(name.clone()),
             Command::PlaylistRemoveSong { .. } => self.removing = true,
             Command::Search { query } => self.searching = Some(query.clone()),
+            Command::Lyrics { open } => self.lyrics = open.then_some(Lyrics::Loading),
             Command::Play { .. } => self.close_search(),
             Command::Enqueue { link, .. } => {
                 let songs = self.results.iter_mut().flat_map(|r| &mut r.songs);
@@ -61,6 +64,15 @@ impl Model {
                 self.playlists = playlists;
                 self.removing = false;
                 self.adding = false;
+            }
+            Event::Lyrics(lyrics) => {
+                if let Lyrics::Failed { message } = &lyrics {
+                    eprintln!("engine lyrics: {message}");
+                }
+                // An answer can cross with the user closing them.
+                if self.lyrics.is_some() {
+                    self.lyrics = Some(lyrics);
+                }
             }
             Event::Results { query, results } => {
                 if self.searching.as_ref() == Some(&query) {
@@ -94,6 +106,7 @@ impl Model {
             Event::Closed => {
                 self.closed = true;
                 self.searching = None;
+                self.lyrics = None;
             }
         }
         false
@@ -102,6 +115,20 @@ impl Model {
     /// The search, or its results, take the main area.
     pub fn browsing(&self) -> bool {
         self.searching.is_some() || self.results.is_some()
+    }
+
+    pub fn lyrics_shown(&self) -> bool {
+        self.lyrics.is_some() && !self.browsing()
+    }
+
+    /// The line being sung, in timed lyrics.
+    pub fn lyric_line(&self) -> Option<usize> {
+        let position = self.state.as_ref()?.position;
+        let Some(Lyrics::Ready { lines, .. }) = &self.lyrics else {
+            return None;
+        };
+        let sung = |line: &LyricLine| line.time.is_some_and(|time| time <= position);
+        lines.partition_point(sung).checked_sub(1)
     }
 
     pub fn close_search(&mut self) {
@@ -307,6 +334,15 @@ pub fn friendly_error(message: &str) -> String {
         text.chars().take(MAX - 1).chain(['…']).collect()
     } else {
         text
+    }
+}
+
+pub fn lyrics_error(message: &str) -> &'static str {
+    // The service answered, so the connection is fine.
+    if message.starts_with("Lyrics provider") {
+        "The lyrics service isn't available right now. Try again in a moment."
+    } else {
+        "Couldn't load the lyrics. Check your internet connection and try again."
     }
 }
 
@@ -704,6 +740,57 @@ mod tests {
             friendly_error("Could not open that link (radio: yt-dlp failed: x)"),
             "Couldn't open that link. The song may be unavailable, or your internet connection may be down."
         );
+    }
+
+    fn at(position: f64) -> Event {
+        let state = format!(
+            r#"{{"event":"state","playback":"playing","current":null,"position":{position},"duration":9,"volume":40,"upcoming":[]}}"#
+        );
+        serde_json::from_str(&state).unwrap()
+    }
+
+    #[test]
+    fn lyrics_follow_the_song() {
+        let ready = |time: &str| -> Event {
+            let line = format!(
+                r#"{{"event":"lyrics","status":"ready","title":"t","artist":"a","lines":[{{"time":{time},"text":"x"}},{{"time":{time},"text":"y"}},{{"time":null,"text":"z"}}]}}"#
+            );
+            serde_json::from_str(&line).unwrap()
+        };
+        let mut m = Model::default();
+        m.apply(ready("1.5"));
+        assert!(m.lyrics.is_none(), "nobody opened them");
+        m.sent(&Command::Lyrics { open: true });
+        assert!(m.lyrics_shown() && matches!(m.lyrics, Some(Lyrics::Loading)));
+        m.apply(ready("1.5"));
+        for (position, line) in [(0., None), (1.4, None), (1.5, Some(1)), (8., Some(1))] {
+            m.apply(at(position));
+            assert_eq!(m.lyric_line(), line, "{position}");
+        }
+        m.apply(ready("null"));
+        assert_eq!(m.lyric_line(), None);
+
+        // A search goes over them, and going back finds them again.
+        search(&mut m, "a");
+        assert!(!m.lyrics_shown());
+        m.close_search();
+        assert!(m.lyrics_shown());
+        m.sent(&Command::Lyrics { open: false });
+        assert!(!m.lyrics_shown());
+        m.sent(&Command::Lyrics { open: true });
+        m.apply(Event::Closed);
+        assert!(!m.lyrics_shown());
+    }
+
+    #[test]
+    fn lyrics_errors_read_well() {
+        for (raw, want) in [
+            ("Lyrics provider rate limit; retry after 30s", "service"),
+            ("Lyrics provider HTTP 502", "service"),
+            ("fetch failed", "connection"),
+        ] {
+            assert!(lyrics_error(raw).contains(want), "{raw}");
+        }
     }
 
     #[test]
