@@ -143,3 +143,6 @@ dist
 
 # Rust GUI
 gui/target
+
+# GUI engine bundle
+dist-engine

@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { FetcherLike, Player, PlayerState } from '../player';
 import { Track } from '../fetcher';
+import { killAll, pids } from './procs';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const ff = path.join(path.resolve(__dirname, '..'), 'resources', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
@@ -16,16 +17,16 @@ const sine = (name: string, sec: number) => {
 };
 const age = (file: string) => fs.utimesSync(file, new Date(0), new Date(0));
 const recent = (file: string) => Date.now() - fs.statSync(file).mtimeMs < 60_000;
-const alive = (file: string) => { try { execFileSync('pgrep', ['-f', file]); return true; } catch { return false; } };
-const pid = (file: string) => String(execFileSync('pgrep', ['-f', file])).trim();
-const count = () => { try { return String(execFileSync('pgrep', ['-f', tmp])).trim().split('\n').length; } catch { return 0; } };
+const alive = (file: string) => pids(file).length > 0;
+const pid = (file: string) => pids(file).join();
+const count = () => pids(tmp).length;
 async function until(cond: () => boolean, what: string, ms = 8000) {
     for (let i = 0; i < ms / 50 && !cond(); i++) await sleep(50);
     assert.ok(cond(), what);
 }
 // a paused player keeps its process, so each case removes its own
 async function kill(file: string) {
-    try { execFileSync('pkill', ['-9', '-f', file]); } catch { /* none left */ }
+    killAll(file);
     await until(() => !alive(file), `${file} should be gone`);
 }
 const unhandled: unknown[] = [];
@@ -271,6 +272,6 @@ async function main() {
 }
 
 main().then(
-    () => { fs.rmSync(tmp, { recursive: true, force: true }); process.exit(0); },
-    (e) => { console.error(e); fs.rmSync(tmp, { recursive: true, force: true }); process.exit(1); },
+    () => { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); process.exit(0); },
+    (e) => { console.error(e); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); process.exit(1); },
 );

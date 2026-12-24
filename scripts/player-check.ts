@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Player, PlayerState } from '../player';
+import { pids } from './procs';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const root = path.resolve(__dirname, '..');
@@ -14,12 +15,12 @@ const long = path.join(tmp, 'long.wav');
 const player = new Player();
 player.volume = 0;
 
-const alive = (file: string) => { try { execFileSync('pgrep', ['-f', file]); return true; } catch { return false; } };
+const alive = (file: string) => pids(file).length > 0;
 async function until(cond: () => boolean, what: string) {
     for (let i = 0; i < 30 && !cond(); i++) await sleep(50);
     assert.ok(cond(), what);
 }
-const pid = (file: string) => execFileSync('pgrep', ['-n', '-f', file]).toString();
+const pid = (file: string) => pids(file).join();
 
 async function main() {
     execFileSync(ff, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', wav]);
@@ -111,10 +112,12 @@ async function main() {
     // failed launches finish once: unplayable file, missing binary, mpv that never opens its socket
     const bad = path.join(tmp, 'bad.wav');
     fs.writeFileSync(bad, 'not audio');
+    const win = process.platform === 'win32';
+    if (win) console.log('player-check: skipping the hung-mpv launch on win32 (the fake mpv is a shell script)');
     const hang = path.join(tmp, 'hang.sh');
     fs.writeFileSync(hang, '#!/bin/sh\nwhile :; do sleep 0.1; done\n', { mode: 0o755 });
     const realBin = process.env.MPV_BIN;
-    for (const [file, mpv] of [[bad, realBin], [wav, path.join(tmp, 'missing')], [wav, hang]]) {
+    for (const [file, mpv] of [[bad, realBin], [wav, path.join(tmp, 'missing')], ...(win ? [] : [[wav, hang]])]) {
         if (mpv === undefined) delete process.env.MPV_BIN; else process.env.MPV_BIN = mpv;
         if (mpv === hang) process.env.MPV_CONNECT_MS = '500';
         let failed = 0;
@@ -131,6 +134,6 @@ async function main() {
 }
 
 main().then(
-    () => { player.pause(); fs.rmSync(tmp, { recursive: true, force: true }); process.exit(0); },
-    (e) => { console.error(e); fs.rmSync(tmp, { recursive: true, force: true }); process.exit(1); },
+    () => { player.pause(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); process.exit(0); },
+    (e) => { console.error(e); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); process.exit(1); },
 );

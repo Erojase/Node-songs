@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { Mpv, MpvOptions, mpvBin, mpvVolume } from '../mpv';
 import { crossfade } from '../crossfade';
+import { pids } from './procs';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const root = path.resolve(__dirname, '..');
@@ -12,7 +13,7 @@ const ff = path.join(root, 'resources', process.platform === 'win32' ? 'ffmpeg.e
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mpv-check-'));
 const wav = path.join(tmp, 'sine.wav');
 const short = path.join(tmp, 'short.wav');
-const alive = (file: string) => { try { execFileSync('pgrep', ['-f', file]); return true; } catch { return false; } };
+const alive = (file: string) => pids(file).length > 0;
 const sockets = () => fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(`sb-${process.pid}-`));
 
 /** Resolves with the exit code, failing after 5s. */
@@ -78,7 +79,8 @@ async function main() {
     assert.ok(Date.now() - spawned < 1000, 'dead process waited for the connect deadline');
 
     // alive but never opens the socket: ready gives up, later reads must still resolve
-    if (process.platform !== 'win32') {
+    if (process.platform === 'win32') console.log('mpv-check: skipping hung-mpv and slow-crossfade cases on win32 (the fake mpv is a shell script)');
+    else {
         const fake = path.join(tmp, 'fake-mpv');
         fs.writeFileSync(fake, '#!/bin/sh\nexec sleep 10\n', { mode: 0o755 });
         process.env.MPV_BIN = fake;
@@ -111,4 +113,4 @@ async function main() {
 }
 
 main().catch(e => { console.error(e); process.exitCode = 1; })
-    .finally(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    .finally(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));

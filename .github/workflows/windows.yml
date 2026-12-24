@@ -1,0 +1,39 @@
+name: windows
+
+on:
+  push:
+    branches: [main, feat/windows-gui]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: ./utils/resourceProvision.ps1
+      - run: npm test
+        env:
+          MPV_AUDIO_FALLBACK: "1" # no sound card on the runner
+      - run: npm run build:engine
+      - name: Smoke-test the engine bundle
+        shell: bash
+        env:
+          MPV_BIN: ${{ github.workspace }}/resources/mpv/mpv.exe
+        run: echo '{"cmd":"playlists"}' | node dist-engine/engine.js | grep '"playlists"'
+      # gui/rust-toolchain.toml is only picked up from inside gui/
+      - run: rustup toolchain install
+        working-directory: gui
+      - run: cargo test
+        working-directory: gui
+      - run: cargo build --release
+        working-directory: gui

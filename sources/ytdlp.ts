@@ -1,4 +1,4 @@
-import { execFile } from 'child_process';
+import { execFile, ExecFileOptions } from 'child_process';
 import path from 'path';
 import { appDir } from '../paths';
 
@@ -13,11 +13,19 @@ export function ytDlpPath(): string {
     return process.env.YTDLP_BIN || path.join(appDir, 'resources', ytDlpName());
 }
 
+/** A .js YTDLP_BIN runs under this Node: Windows cannot execFile a script, and the checks' fakes must run there. */
+export function execYtDlp(args: string[], options: ExecFileOptions, done: (err: Error | null, stdout: string, stderr: string) => void): void {
+    const bin = ytDlpPath();
+    const script = /\.[cm]?js$/.test(bin);
+    execFile(script ? process.execPath : bin, script ? [bin, ...args] : args, options,
+        (err, stdout, stderr) => done(err, String(stdout), String(stderr)));
+}
+
 export function runYtDlp(args: string[], timeoutMs = 30000): Promise<string> {
     return new Promise((resolve, reject) => {
-        execFile(ytDlpPath(), args, { maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs }, (err, stdout, stderr) => {
-            if (err) reject(new Error(`yt-dlp failed: ${String(stderr).trim().split('\n').pop() || err.message}`));
-            else resolve(String(stdout));
+        execYtDlp(args, { maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs }, (err, stdout, stderr) => {
+            if (err) reject(new Error(`yt-dlp failed: ${stderr.trim().split('\n').pop() || err.message}`));
+            else resolve(stdout);
         });
     });
 }

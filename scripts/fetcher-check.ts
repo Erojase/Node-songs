@@ -13,16 +13,17 @@ const dir = path.join(tmp, 'cache');
 const countFile = path.join(tmp, 'calls');
 
 // Fake yt-dlp: search mode prints id/title/duration/url; download mode writes the -o file.
-const fake = path.join(tmp, 'fake-ytdlp.sh');
-fs.writeFileSync(fake, `#!/bin/bash
-echo "$*" >> "${countFile}"
-if [[ " $* " == *" -O "* ]]; then # extraction (search or watch url)
-  printf 'abc123\\nSong Title\\nArtist Name\\n61\\n%s\\n' "$FAKE_URL"
-else
-  while [[ $# -gt 0 ]]; do [[ "$1" == -o ]] && out="$2"; shift; done
-  sleep 0.2; echo data > "$(echo "$out" | sed 's/%(ext)s/m4a/')"
-fi
-`, { mode: 0o755 });
+const fake = path.join(tmp, 'fake-ytdlp.js');
+fs.writeFileSync(fake, `const fs = require('fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(countFile)}, args.join(' ') + '\\n');
+if (args.includes('-O')) { // extraction (search or watch url)
+    process.stdout.write('abc123\\nSong Title\\nArtist Name\\n61\\n' + (process.env.FAKE_URL || '') + '\\n');
+} else {
+    const out = args[args.indexOf('-o') + 1];
+    setTimeout(() => fs.writeFileSync(out.replace('%(ext)s', 'm4a'), 'data\\n'), 200);
+}
+`);
 process.env.YTDLP_BIN = fake;
 // offline: the only source is the fake yt-dlp above (the default resolver would hit the network)
 const mk = (cacheDir: string) => new Fetcher({ cacheDir, resolver: new Resolver({ full: [{ source: new YtDlpYoutubeSource(), hedgeMs: 0 }] }) });

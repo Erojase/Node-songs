@@ -124,8 +124,8 @@ async function main() {
 
 // The real entry point: protocol lines only on stdout, clean exit when stdin closes.
 async function entryPoint(dir: string) {
-    const child = spawn(path.join(root, "node_modules", ".bin", "tsx"), [path.join(root, "engine.ts")],
-        { env: { ...process.env, SOUNDBOUND_DATA_DIR: dir }, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(process.execPath, ["--import", "tsx", path.join(root, "engine.ts")],
+        { cwd: root, env: { ...process.env, SOUNDBOUND_DATA_DIR: dir }, stdio: ["pipe", "pipe", "inherit"] });
     let out = "";
     const spoke = new Promise<void>((resolve) => child.stdout.on("data", (d) => { out += d; resolve(); }));
     const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
