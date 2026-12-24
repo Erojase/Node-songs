@@ -135,7 +135,7 @@ export class Player {
     constructor(opts?: { onChange?: () => void; fetcher?: FetcherLike; previewDelayMs?: number; settings?: Settings }) {
         this.onChange = opts?.onChange ?? (() => {});
         this.fetcher = opts?.fetcher ?? new Fetcher();
-        this.previewDelayMs = opts?.previewDelayMs ?? 1500;
+        this.previewDelayMs = opts?.previewDelayMs ?? 0;
         this.settings = opts?.settings ?? new Settings();
         const saved = this.settings.get('volume'); // settings.json is hand-editable
         this.volumePercent = Number.isFinite(saved) ? Math.min(100, Math.max(0, saved)) : 100;
@@ -207,10 +207,10 @@ export class Player {
         if (first) return startFull(first);
         log('play:preview_wait', { q, req });
         let pv: { track: Track; file: string } | undefined;
-        try { pv = await this.fetcher.preview?.(q); } catch { /* no preview: wait for the full file */ }
+        try { pv = await Promise.race([this.fetcher.preview?.(q), outcome.then(() => undefined)]); } catch { /* no preview: wait for the full file */ }
         if (req !== this.reqId) return;
         if (!pv || res) {
-            log('play:no_preview', { q, reason: pv ? 'full_ready' : 'none', req });
+            log('play:no_preview', { q, reason: res ? 'full_ready' : 'none', req });
             return startFull(res ?? await outcome);
         }
         log('play:preview_start', { q, file: pv.file.slice(-40), req });

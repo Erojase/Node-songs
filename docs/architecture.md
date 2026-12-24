@@ -49,7 +49,7 @@ sequenceDiagram
     Q->>P: playQuery(song)
     P->>F: resolve(query) then ensureFile
     F->>R: resolve (youtubei ~1s, others hedged)
-    Note over P: full file not ready after 1.5s
+    Note over P: full file not already cached
     P->>F: preview(query)
     F-->>P: ~62s clip (youtubei first MB) or 30s Deezer clip
     P->>P: play clip (sound at ~2s)

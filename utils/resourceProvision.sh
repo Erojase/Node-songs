@@ -6,10 +6,10 @@ set -euo pipefail
 # always work from the project root, whatever the caller's cwd
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-YTDLP_VERSION="2026.10.26"
+YTDLP_VERSION="2026.12.12"
 # onedir build: the single-file yt-dlp_macos re-extracts itself on every run and macOS re-verifies it each time (~13s per call)
 YTDLP_URL="https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_macos.zip"
-YTDLP_SHA256="20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1"
+YTDLP_SHA256="29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991"
 
 FFMPEG_URL="https://evermeet.cx/ffmpeg/ffmpeg-9.0.2.zip"
 FFMPEG_SHA256="4acc0be580f9b2788029eb7bd4d645ff87968911b0a62aeeb3940d42d54558d5"
@@ -47,6 +47,8 @@ fetch_zip() {
 
 rm -f yt-dlp_macos.zip
 [[ -d _internal ]] || rm -f yt-dlp_macos # drop a leftover single-file build
+# the pin changed: drop the old build so it is downloaded again
+if [[ -x yt-dlp_macos && $(./yt-dlp_macos --version) != "$YTDLP_VERSION" ]]; then rm -rf yt-dlp_macos _internal; fi
 fetch_zip yt-dlp_macos "$YTDLP_URL" "$YTDLP_SHA256" _internal
 
 fetch_zip ffmpeg "$FFMPEG_URL" "$FFMPEG_SHA256"

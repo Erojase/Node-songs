@@ -129,7 +129,7 @@ export class Queue {
     private async start(item: QueueItem, gen: number) {
         const onFinish = () => { if (gen === this.gen) this.leave(false); };
         try {
-            if (item.job) {
+            if (item.job && item.state !== "preparing") {
                 await item.job; // look-ahead already prepared (or is preparing) it: play the finished file
                 if (gen !== this.gen) return; // replaced while preparing
                 await this.player.playPrepared(item.track!, onFinish);
