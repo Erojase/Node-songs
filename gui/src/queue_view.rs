@@ -1,6 +1,7 @@
 //! The "Up next" list.
 
 use crate::app::App;
+use crate::model::clean_title;
 use crate::protocol::{Command, ItemState};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable,
@@ -8,7 +9,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, assets::IconName, div, prelude::FluentBuilder,
 };
 
@@ -18,7 +19,6 @@ impl App {
         let row_bg = cx.theme().secondary;
         let danger = cx.theme().danger;
         let closed = self.model.closed;
-        let hint = self.model.queue_hint();
         let upcoming = self.model.state.as_ref().map_or(&[][..], |s| &s.upcoming);
 
         v_flex()
@@ -27,11 +27,21 @@ impl App {
             .min_h_0()
             .overflow_y_scroll()
             .px_4()
-            .py_2()
+            .pb_2()
             .gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Up next"))
+            .child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Up next"),
+            )
             .when(upcoming.is_empty(), |el| {
-                el.child(div().py_4().text_color(muted).child(hint))
+                el.child(
+                    div().px_2().text_color(muted).child(
+                        "Nothing queued. Search for another song and choose “Add to queue”.",
+                    ),
+                )
             })
             .children(upcoming.iter().enumerate().map(|(index, item)| {
                 // Waiting and ready are the normal course: only say what the user may notice.
@@ -40,36 +50,40 @@ impl App {
                     ItemState::Preparing => Some(("Loading…", muted)),
                     ItemState::Failed => Some(("Couldn’t load", danger)),
                 };
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(row_bg)
-                    .child(Icon::new(IconName::Music).text_color(muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(item.label.clone()),
-                    )
-                    .children(
-                        status.map(|(text, color)| div().text_sm().text_color(color).child(text)),
-                    )
-                    .child(
-                        Button::new(("remove", index))
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::X))
-                            .tooltip("Remove from queue")
-                            .accessibility_label("Remove from queue")
-                            .disabled(closed)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.send(Command::Remove { index }, cx)
-                            })),
-                    )
+                let remove = Button::new(("remove", index))
+                    .tooltip("Remove from queue")
+                    .accessibility_label("Remove from queue")
+                    .disabled(closed)
+                    .on_click(
+                        cx.listener(move |app, _, _, cx| app.send(Command::Remove { index }, cx)),
+                    );
+                song_row(&item.label, status, remove, row_bg)
             }))
     }
+}
+
+/// A song in the queue or in a playlist, with its remove button.
+pub fn song_row(
+    title: &str,
+    status: Option<(&'static str, Hsla)>,
+    remove: Button,
+    background: Hsla,
+) -> impl IntoElement {
+    h_flex()
+        .flex_shrink_0()
+        .gap_2()
+        .pl_3()
+        .pr_1()
+        .py_1()
+        .rounded_md()
+        .bg(background)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(clean_title(title)),
+        )
+        .children(status.map(|(text, color)| div().text_sm().text_color(color).child(text)))
+        .child(remove.ghost().small().icon(Icon::new(IconName::X)))
 }

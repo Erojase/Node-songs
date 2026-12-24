@@ -1,7 +1,9 @@
 //! The playlists sidebar: the list of playlists, or the songs of the open one.
 
 use crate::app::App;
+use crate::model::song_count;
 use crate::protocol::{Command, PlaylistView};
+use crate::queue_view::song_row;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants},
@@ -89,7 +91,7 @@ impl App {
                                     div()
                                         .text_sm()
                                         .text_color(muted)
-                                        .child(playlist.songs.len().to_string()),
+                                        .child(song_count(playlist.songs.len())),
                                 ),
                         )
                         .on_click(cx.listener(move |app, _, window, cx| {
@@ -105,6 +107,7 @@ impl App {
 
     fn playlist_songs(&self, playlist: &PlaylistView, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
+        let row_bg = cx.theme().secondary;
         let closed = self.model.closed;
         let removing = self.model.removing;
         let current = self.model.state.as_ref().and_then(|s| s.current.as_ref());
@@ -132,40 +135,62 @@ impl App {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name.clone()),
                 )
+                .child(
+                    Button::new("delete-playlist")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Trash).text_color(muted))
+                        .tooltip("Delete playlist")
+                        .accessibility_label("Delete playlist")
+                        .disabled(closed)
+                        .on_click(cx.listener({
+                            let name = name.clone();
+                            move |_, _, window, cx| confirm_delete(name.clone(), window, cx)
+                        })),
+                )
                 .into_any_element(),
-            Button::new("play-playlist")
-                .primary()
-                .icon(Icon::new(IconName::Play))
-                .label("Play")
-                .disabled(closed || playlist.songs.is_empty())
-                .on_click(cx.listener({
-                    let name = name.clone();
-                    move |app, _, _, cx| app.send(Command::PlaylistPlay { name: name.clone() }, cx)
-                }))
-                .into_any_element(),
-            Button::new("add-current")
-                .icon(Icon::new(IconName::Plus))
-                .label(if self.model.adding {
-                    "Adding…"
-                } else {
-                    "Add current song"
-                })
-                .loading(self.model.adding)
-                .disabled(closed || current.is_none())
-                .on_click(cx.listener({
-                    let name = name.clone();
-                    move |app, _, _, cx| {
-                        let current = app.model.state.as_ref().and_then(|s| s.current.as_ref());
-                        if let Some(current) = current {
-                            let command = Command::PlaylistAdd {
-                                name: name.clone(),
-                                song: current.title.clone(),
-                                link: current.link.clone(),
-                            };
-                            app.send(command, cx);
-                        }
-                    }
-                }))
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("play-playlist")
+                        .small()
+                        .icon(Icon::new(IconName::Play))
+                        .label("Play")
+                        .disabled(closed || playlist.songs.is_empty())
+                        .on_click(cx.listener({
+                            let name = name.clone();
+                            move |app, _, _, cx| {
+                                app.send(Command::PlaylistPlay { name: name.clone() }, cx)
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("add-current")
+                        .small()
+                        .icon(Icon::new(IconName::Plus))
+                        .label(if self.model.adding {
+                            "Adding…"
+                        } else {
+                            "Add current song"
+                        })
+                        .loading(self.model.adding)
+                        .disabled(closed || current.is_none())
+                        .on_click(cx.listener({
+                            let name = name.clone();
+                            move |app, _, _, cx| {
+                                let current =
+                                    app.model.state.as_ref().and_then(|s| s.current.as_ref());
+                                if let Some(current) = current {
+                                    let command = Command::PlaylistAdd {
+                                        name: name.clone(),
+                                        song: current.title.clone(),
+                                        link: current.link.clone(),
+                                    };
+                                    app.send(command, cx);
+                                }
+                            }
+                        })),
+                )
                 .into_any_element(),
             v_flex()
                 .id("playlist-songs")
@@ -182,33 +207,15 @@ impl App {
                 })
                 .children(playlist.songs.iter().enumerate().map(|(index, song)| {
                     let name = name.clone();
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().child(song.name.clone()))
-                        .child(
-                            Button::new(("remove-song", index))
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::X))
-                                .tooltip("Remove from playlist")
-                                .accessibility_label("Remove from playlist")
-                                .disabled(closed || removing)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    let name = name.clone();
-                                    app.send(Command::PlaylistRemoveSong { name, index }, cx)
-                                })),
-                        )
-                }))
-                .into_any_element(),
-            Button::new("delete-playlist")
-                .ghost()
-                .icon(Icon::new(IconName::Trash))
-                .label("Delete playlist")
-                .disabled(closed)
-                .on_click(cx.listener({
-                    let name = name.clone();
-                    move |_, _, window, cx| confirm_delete(name.clone(), window, cx)
+                    let remove = Button::new(("remove-song", index))
+                        .tooltip("Remove from playlist")
+                        .accessibility_label("Remove from playlist")
+                        .disabled(closed || removing)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let name = name.clone();
+                            app.send(Command::PlaylistRemoveSong { name, index }, cx)
+                        }));
+                    song_row(&song.name, None, remove, row_bg)
                 }))
                 .into_any_element(),
         ]

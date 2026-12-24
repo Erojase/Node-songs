@@ -75,10 +75,17 @@ impl Model {
             })
     }
 
-    /// What an empty "Up next" says: first how to play, then how to queue.
-    pub fn queue_hint(&self) -> &'static str {
-        if self.state.as_ref().is_some_and(|s| s.current.is_some()) {
-            "Nothing queued. Search for another song and choose “Add to queue”."
+    /// No current song and nothing queued.
+    pub fn empty(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_none_or(|s| s.current.is_none() && s.upcoming.is_empty())
+    }
+
+    /// How to start when nothing plays. A queue can be there from the last session.
+    pub fn start_hint(&self) -> &'static str {
+        if self.state.as_ref().is_some_and(|s| !s.upcoming.is_empty()) {
+            "Press Next to play your queue, or type a song or artist above."
         } else {
             "Type a song or artist above and press Enter. The best match starts playing."
         }
@@ -90,7 +97,89 @@ pub fn format_time(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// A short sentence for the banner, in place of the engine's technical message.
+pub fn song_count(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "song" } else { "songs" })
+}
+
+/// A video title without the parts that only describe the video, for display.
+/// A part goes only when every word in it is on the list, so "(Live)",
+/// "(Remastered 2011)" and remix names stay.
+pub fn clean_title(title: &str) -> String {
+    let mut text = title.to_string();
+    while let Some((start, end)) = junk_group(&text) {
+        let (before, after) = (text[..start].trim_end(), text[end..].trim_start());
+        let gap = if before.is_empty() || after.is_empty() || after.starts_with([')', ']', '】']) {
+            ""
+        } else {
+            " "
+        };
+        text = format!("{before}{gap}{after}");
+    }
+    if text.split(['|', '｜']).any(is_junk) {
+        let kept: Vec<&str> = text
+            .split(['|', '｜'])
+            .map(str::trim)
+            .filter(|part| !part.is_empty() && !is_junk(part))
+            .collect();
+        text = kept.join(" | ");
+    }
+    // Only with "official": "Video" and "Audio" are also song names.
+    for dash in [" - ", " – ", " — "] {
+        if let Some((song, tail)) = text.rsplit_once(dash)
+            && is_junk(tail)
+            && words(tail).any(|w| matches!(w.as_str(), "official" | "oficial"))
+        {
+            text = song.to_string();
+        }
+    }
+    if text == title {
+        return text;
+    }
+    let separator = |c: char| c.is_whitespace() || "-–—|｜".contains(c);
+    let text = text.trim_matches(separator);
+    if text.chars().any(char::is_alphanumeric) {
+        text.to_string()
+    } else {
+        title.to_string()
+    }
+}
+
+/// The byte range of the first bracketed group that is only video junk.
+fn junk_group(text: &str) -> Option<(usize, usize)> {
+    text.char_indices().find_map(|(start, open)| {
+        let close = match open {
+            '(' => ')',
+            '[' => ']',
+            '【' => '】',
+            _ => return None,
+        };
+        let inner = start + open.len_utf8();
+        let end = inner + text[inner..].find(close)?;
+        is_junk(&text[inner..end]).then_some((start, end + close.len_utf8()))
+    })
+}
+
+fn words(text: &str) -> impl Iterator<Item = String> {
+    text.to_lowercase()
+        .replace("m/v", "mv")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+fn is_junk(text: &str) -> bool {
+    // Words that say it is about the video, and words that only go along with them.
+    const VIDEO: &str = " official oficial video vídeo audio lyric lyrics letra visualizer visualiser \
+        videoclip mv hd hq uhd 4k 8k 720p 1080p 1440p 2160p 60fps ";
+    const FILLER: &str = " music musical clip with con full ultra high quality fps 60 ";
+    let listed = |list: &str, word: &str| list.contains(&format!(" {word} "));
+    words(text).any(|w| listed(VIDEO, &w))
+        && words(text).all(|w| listed(VIDEO, &w) || listed(FILLER, &w))
+}
+
+/// A short sentence for the message, in place of the engine's technical message.
 pub fn friendly_error(message: &str) -> String {
     const MAX: usize = 160;
     // The song name in `<marker>"name"`, optionally followed by ` (details)`.
@@ -110,7 +199,10 @@ pub fn friendly_error(message: &str) -> String {
     ];
     let couldnt = |verb: &str, song: Option<&str>| {
         let song = song.map_or("that song".to_string(), |name| {
-            format!("\"{}\"", name.chars().take(60).collect::<String>())
+            format!(
+                "\"{}\"",
+                clean_title(name).chars().take(60).collect::<String>()
+            )
         });
         format!(
             "Couldn't {verb} {song}. It may be unavailable, or your internet connection may be down."
@@ -124,7 +216,7 @@ pub fn friendly_error(message: &str) -> String {
         "Several songs in a row couldn't play. They may be unavailable, or your internet connection may be down. Press Next to retry."
             .to_string()
     } else if let Some(name) = named("Could not finish \"") {
-        let name: String = name.chars().take(60).collect();
+        let name: String = clean_title(name).chars().take(60).collect();
         format!(
             "\"{name}\" stopped early: the rest couldn't be downloaded. Check your internet connection and try again."
         )
@@ -172,6 +264,58 @@ mod tests {
     }
 
     #[test]
+    fn counts_songs() {
+        assert_eq!(song_count(0), "0 songs");
+        assert_eq!(song_count(1), "1 song");
+    }
+
+    #[test]
+    fn titles_lose_video_junk() {
+        for (raw, want) in [
+            (
+                "a-ha - Take On Me (Official Music Video)",
+                "a-ha - Take On Me",
+            ),
+            ("Song [Official HD Video]", "Song"),
+            ("Song (Official Video) [4K]", "Song"),
+            ("Song (Official Video) | 4K Ultra HD", "Song"),
+            ("Song | Artist | Official Video", "Song | Artist"),
+            ("[M/V] IU - Palette", "IU - Palette"),
+            ("Canción (Video Oficial)", "Canción"),
+            ("Song (feat. X [Official Audio])", "Song (feat. X)"),
+            ("Song (Lyric Video) (Live)", "Song (Live)"),
+            ("Artist - Song - Official Video", "Artist - Song"),
+            ("Song - (Lyrics)", "Song"),
+        ] {
+            assert_eq!(clean_title(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn titles_keep_what_matters() {
+        for title in [
+            "Bohemian Rhapsody (Remastered 2011)",
+            "Song (Live)",
+            "Song (Official Live Video)",
+            "Song (Skrillex Remix)",
+            "Song (Official Remix)",
+            "Song (Radio Edit) [4K Remaster]",
+            "Song | Live at Wembley 4K",
+            "India.Arie - Video",
+            "Video Killed the Radio Star",
+            "Face the Music (Clip",
+            "Face (Music)",
+            "  odd   spacing - ",
+            "(Official Video)",
+            "4K | HD",
+            "- (Official Audio) -",
+            "",
+        ] {
+            assert_eq!(clean_title(title), title);
+        }
+    }
+
+    #[test]
     fn applies_events() {
         let mut m = Model::default();
         m.apply(Event::Error {
@@ -195,11 +339,13 @@ mod tests {
     #[test]
     fn tracks_pending_work_and_hints() {
         let mut m = Model::default();
-        assert!(m.queue_hint().contains("press Enter"));
+        assert!(m.start_hint().contains("press Enter"));
         let state = r#"{"event":"state","playback":"idle","current":{"label":"x","state":"preparing","title":"x","artist":null,"link":null},"position":0,"duration":null,"volume":40,"upcoming":[]}"#;
         m.apply(serde_json::from_str(state).unwrap());
         assert!(m.loading());
-        assert!(m.queue_hint().contains("Add to queue"));
+        let queued = r#"{"event":"state","playback":"idle","current":null,"position":0,"duration":null,"volume":40,"upcoming":[{"label":"x","state":"queued"}]}"#;
+        m.apply(serde_json::from_str(queued).unwrap());
+        assert!(m.start_hint().contains("Press Next"));
 
         m.sent(&Command::PlaylistCreate { name: "p".into() });
         assert_eq!(m.created, None);

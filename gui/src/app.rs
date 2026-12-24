@@ -14,10 +14,14 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Window, assets::IconName, div,
+    AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, Styled, Task, Window, assets::IconName, div,
     prelude::FluentBuilder, px,
 };
+use std::time::Duration;
+
+/// Long enough to read two short sentences.
+const ERROR_TIME: Duration = Duration::from_secs(8);
 
 pub struct App {
     engine: Option<Engine>,
@@ -33,6 +37,8 @@ pub struct App {
     /// True while the user drags a slider, so engine updates do not move it.
     pub seeking: bool,
     changing_volume: bool,
+    /// Clears the error message. Replacing it cancels the previous timer.
+    error_timer: Option<Task<()>>,
 }
 
 impl App {
@@ -130,10 +136,21 @@ impl App {
             volume,
             seeking: false,
             changing_volume: false,
+            error_timer: None,
         }
     }
 
     fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event, Event::Error { .. }) {
+            self.error_timer = Some(cx.spawn(async move |app, cx| {
+                cx.background_executor().timer(ERROR_TIME).await;
+                // Fails only when the window is gone.
+                let _ = app.update(cx, |app, cx| {
+                    app.model.error = None;
+                    cx.notify();
+                });
+            }));
+        }
         if self.model.apply(event) {
             self.send(Command::Playlists, cx);
         }
@@ -226,11 +243,12 @@ impl App {
 }
 
 impl Render for App {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let closed = self.model.closed;
         let no_query = model::query(&self.search.read(cx).value()).is_none();
         let theme = cx.theme();
-        let (background, foreground) = (theme.background, theme.foreground);
+        let (background, foreground, accent) = (theme.background, theme.foreground, theme.primary);
+        let popover = theme.popover;
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -241,6 +259,16 @@ impl Render for App {
                 h_flex()
                     .p_4()
                     .gap_2()
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .pr_3()
+                            .gap_2()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(Icon::new(IconName::Music).text_color(accent))
+                            .child("Soundbound"),
+                    )
                     .child(
                         Input::new(&self.search)
                             .large()
@@ -275,22 +303,6 @@ impl Render for App {
                         .banner(),
                 )
             })
-            .when_some(self.model.error.clone(), |el, message| {
-                el.child(
-                    div()
-                        .flex_shrink_0()
-                        .max_h(px(96.))
-                        .overflow_hidden()
-                        .child(
-                            Alert::error("error", message)
-                                .banner()
-                                .on_close(cx.listener(|app, _, _, cx| {
-                                    app.model.error = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
             .child(
                 h_flex()
                     .flex_1()
@@ -302,7 +314,37 @@ impl Render for App {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(self.queue_view(cx)),
+                            .relative()
+                            .child(self.now_playing(window, cx))
+                            .when(!self.model.empty(), |el| el.child(self.queue_view(cx)))
+                            // Floats over the queue, so it never moves the layout.
+                            .when_some(self.model.error.clone(), |el, message| {
+                                el.child(
+                                    h_flex()
+                                        .absolute()
+                                        .bottom_3()
+                                        .left_4()
+                                        .right_4()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .max_w(px(420.))
+                                                .occlude()
+                                                .rounded_md()
+                                                .bg(popover)
+                                                .shadow_lg()
+                                                .child(
+                                                    Alert::error("error", message)
+                                                        .small()
+                                                        .on_close(cx.listener(|app, _, _, cx| {
+                                                            app.model.error = None;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .child(self.player_bar(cx))

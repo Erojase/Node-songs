@@ -1,23 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 mod app;
 mod engine;
 mod model;
+mod now_playing;
 mod player_bar;
 mod playlist_view;
 mod protocol;
 mod queue_view;
+mod theme;
 
 fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(gpui_kit::QuitMode::Explicit) // the app quits after the engine stops
         .run(|cx| {
-            gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            theme::init(cx);
             let titlebar = TitlebarOptions {
                 title: Some("Soundbound".into()),
                 ..Default::default()
