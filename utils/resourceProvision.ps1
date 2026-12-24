@@ -25,6 +25,9 @@ try {
     Copy-Item -Recurse -Force (Join-Path $ytdlp '*') $resources # yt-dlp.exe and _internal\
     Copy-Item -Recurse $mpv (Join-Path $resources 'mpv')        # the DLLs stay beside mpv.exe
     Copy-Item -Force (Join-Path $ffmpeg '*\bin\ffmpeg.exe') $resources
+    foreach ($exe in 'yt-dlp.exe', 'mpv\mpv.exe', 'ffmpeg.exe') {
+        if (-not (Test-Path (Join-Path $resources $exe))) { throw "missing after provisioning: $exe" }
+    }
 } finally {
     Remove-Item -Recurse -Force $tmp
 }

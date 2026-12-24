@@ -1,18 +1,18 @@
-// Process lookup for the checks: pgrep, or its PowerShell equivalent on Windows.
-import { execFileSync } from 'child_process';
+// Which of the processes this check spawned are still running. An OS lookup (PowerShell on Windows)
+// would block the event loop that the player under test times its crossfades on.
+import { ChildProcess } from 'child_process';
+import { subscribe } from 'diagnostics_channel';
 
-/** Pids whose command line matches. A string is matched literally on Windows, pgrep reads it as a regex. */
+const children: ChildProcess[] = [];
+subscribe('child_process', message => { children.push((message as { process: ChildProcess }).process); });
+
+/** Pids of live children whose command line matches. */
 export function pids(pattern: string | RegExp): string[] {
-    const source = typeof pattern === 'string' ? pattern : pattern.source;
-    try {
-        const out = process.platform !== 'win32'
-            ? execFileSync('pgrep', ['-f', source])
-            // the pattern goes through the environment so PowerShell's own command line cannot match it
-            : execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-                'Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match $env:SB_PATTERN } | ForEach-Object { $_.ProcessId }'],
-                { env: { ...process.env, SB_PATTERN: typeof pattern === 'string' ? source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : source } });
-        return String(out).split(/\s+/).filter(Boolean);
-    } catch { return []; } // pgrep exits 1 on no match
+    return children.filter(c => {
+        if (c.pid === undefined || c.exitCode !== null || c.signalCode !== null) return false;
+        const line = c.spawnargs.join(' ');
+        return typeof pattern === 'string' ? line.includes(pattern) : pattern.test(line);
+    }).map(c => String(c.pid));
 }
 
 export function killAll(pattern: string): void {
