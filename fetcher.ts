@@ -65,6 +65,7 @@ export class Fetcher {
     private cache: Record<string, CacheEntry> = {};
     private readonly resolving = new Map<string, Promise<Track>>();
     private readonly downloading = new Map<string, Promise<string>>();
+    private readonly previewing = new Map<string, Promise<string>>();
     private readonly progressing = new Map<string, Promise<string>>();
     private readonly settings: Settings;
 
@@ -117,17 +118,29 @@ export class Fetcher {
      */
     async preview(keyword: string): Promise<{ track: Track; file: string } | undefined> {
         try {
-            const key = normalizeQuery(keyword);
-            const pending = this.resolving.get(key);
-            const resolved = this.cache[key]?.track
-                ?? (pending && await Promise.race([pending.catch(() => undefined), new Promise<undefined>(r => setTimeout(r, 600, undefined))]));
-            if (resolved?.partial && resolved.streamUrl) {
-                log('preview:partial', { q: keyword, id: resolved.id, source: resolved.source });
+            const resolved = await this.resolve(keyword).catch(() => undefined);
+            if (resolved?.partial) {
                 const id = `preview-${resolved.id}`; // never matches the full file's `<id>.` prefix in cachedFile
-                const file = this.cachedFile({ ...resolved, id }) ?? await this.fetchStream(resolved.streamUrl, resolved.streamHeaders, id, true);
-                return { track: resolved, file };
+                let file = this.cachedFile({ ...resolved, id });
+                let { streamUrl, streamHeaders } = resolved;
+                if (!file && !streamUrl) { // cache entry older than streamTtlHours: the URL was dropped
+                    const hit = await this.resolver.resolve(keyword);
+                    if (hit.partial && hit.id === resolved.id) ({ streamUrl, streamHeaders } = hit);
+                }
+                if (!file && streamUrl) {
+                    let p = this.previewing.get(id); // one .part file per id
+                    if (!p) {
+                        p = this.fetchStream(streamUrl, streamHeaders, id, true).finally(() => this.previewing.delete(id));
+                        this.previewing.set(id, p);
+                    }
+                    file = await p;
+                }
+                if (file) {
+                    log('preview:partial', { q: keyword, id: resolved.id, source: resolved.source });
+                    return { track: resolved, file };
+                }
             }
-            log('preview:none', { q: keyword, reason: resolved ? 'not_partial' : 'resolve_pending' });
+            log('preview:none', { q: keyword, reason: resolved ? 'not_partial' : 'resolve_failed' });
             return undefined;
         } catch {
             return undefined;
@@ -177,7 +190,7 @@ export class Fetcher {
     /** Feed a verified range stream to the player while atomically building its cache file. */
     async progressiveFile(track: Track): Promise<ProgressiveFile | undefined> {
         const cached = this.cachedFile(track);
-        if (cached) return undefined;
+        if (cached || this.downloading.has(track.id)) return undefined; // ensureFile joins the download in flight
         if (!track.streamUrl || track.partial || /\.m3u8(?:\?|$)/i.test(track.streamUrl)) return undefined;
 
         const controller = new AbortController();
@@ -305,23 +318,15 @@ export class Fetcher {
         fs.rmSync(part, { recursive: true, force: true });
         fs.mkdirSync(part);
         const t0 = Date.now();
-        log('ytdlp:start', { id, page: page.slice(-80), client: 'web_embedded' });
+        log('ytdlp:start', { id, page: page.slice(-80) });
         try {
             const args = [
                 page, '--no-playlist', '--no-warnings', '--no-check-formats', '--no-cache-dir',
                 '-f', 'bestaudio[ext=m4a]/bestaudio', '--ffmpeg-location', resourcesDir,
                 '-o', path.join(part, `${id}.%(ext)s`)
             ];
-            // web_embedded is the faster client but its URL is dead (403) about half the time and yt-dlp does not
-            // re-extract; the default client is slower (~10s) but reliable. A preview is playing in the meantime.
-            try {
-                await runYtDlp([...args, '--extractor-args', 'youtube:player_client=web_embedded'], 120_000);
-            } catch (e) {
-                log('ytdlp:retry', { id, err: String(e), ms: Date.now() - t0, client: 'default' });
-                fs.rmSync(part, { recursive: true, force: true });
-                fs.mkdirSync(part);
-                await runYtDlp(args, 120_000);
-            }
+            // default client only: web_embedded stopped offering audio-only formats, so trying it first just cost ~3s
+            await runYtDlp(args, 120_000);
             const file = fs.readdirSync(part).find(f => !f.endsWith('.part'));
             if (!file) throw new Error(`yt-dlp produced no file for ${id}`);
             const dest = path.join(this.dir, file);

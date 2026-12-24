@@ -171,6 +171,18 @@ async function main() {
         await idle(p); await sleep(200);
         assert.strictEqual(fin, 1);
     }
+    // (m) a preview that never settles does not hold back a ready full file
+    {
+        const f = fake(undefined);
+        f.preview = () => new Promise(() => {});
+        const p = mk(f);
+        const pr = p.playQuery({ keyword: 'm' }, () => {});
+        await sleep(300); f.release(full2);
+        await until(() => alive(full2), 'full starts although the preview hangs', 2000);
+        await pr;
+        p.pause();
+        await kill(full2);
+    }
     // full fails before any preview: playQuery rejects
     {
         const f = fake(undefined);

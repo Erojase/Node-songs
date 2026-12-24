@@ -15,7 +15,7 @@ const countFile = path.join(tmp, 'calls');
 // Fake yt-dlp: search mode prints id/title/duration/url; download mode writes the -o file.
 const fake = path.join(tmp, 'fake-ytdlp.sh');
 fs.writeFileSync(fake, `#!/bin/bash
-echo x >> "${countFile}"
+echo "$*" >> "${countFile}"
 if [[ " $* " == *" -O "* ]]; then # extraction (search or watch url)
   printf 'abc123\\nSong Title\\nArtist Name\\n61\\n%s\\n' "$FAKE_URL"
 else
@@ -101,6 +101,8 @@ async function main() {
     const file3 = await f.ensureFile(t3);
     assert.strictEqual(calls(), before + 2, '1 re-extraction + 1 yt-dlp download');
     assert.ok(file3.endsWith('yyy.m4a') && fs.existsSync(file3));
+    const download = fs.readFileSync(countFile, 'utf8').trim().split('\n').pop()!;
+    assert.ok(download.includes(' -o ') && !download.includes('player_client'), `download uses the default client: ${download}`);
     process.env.FAKE_URL = saved;
     assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
 
@@ -122,6 +124,33 @@ async function main() {
     assert.strictEqual(fs.readFileSync(full, 'utf8'), 'data\n', 'full file came from yt-dlp, not the partial stream URL');
     assert.strictEqual(pf.cachedFile(pt), full);
     assert.ok(!fs.existsSync(pv.file), 'preview is deleted once the full file is downloaded');
+
+    // a resolve slower than the old 600ms cap still yields a preview
+    const slowSrc: Source = { name: 'partial', search: async (q) => { await new Promise(r => setTimeout(r, 900)); return partialSrc.search(q); } };
+    const sf = new Fetcher({ cacheDir: path.join(tmp, 'c4'), resolver: new Resolver({ full: [{ source: slowSrc, hedgeMs: 0 }] }) });
+    const resolving = sf.resolve('slow song');
+    assert.ok(await sf.preview('slow song'), 'preview waits for a pending resolve');
+    await resolving;
+
+    // expired cache entry: the preview resolves a fresh URL
+    const cacheFile = path.join(tmp, 'c4', 'search-cache.v4.json');
+    const stored = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    stored['slow song'].at = 0;
+    fs.writeFileSync(cacheFile, JSON.stringify(stored));
+    fs.readdirSync(path.join(tmp, 'c4')).filter(n => n.startsWith('preview-')).forEach(n => fs.rmSync(path.join(tmp, 'c4', n)));
+    const old = new Fetcher({ cacheDir: path.join(tmp, 'c4'), resolver: new Resolver({ full: [{ source: partialSrc, hedgeMs: 0 }] }) });
+    assert.ok(await old.preview('slow song'), 'expired entry still gets a preview');
+
+    // progressive playback must not start a second download of a file already being downloaded
+    const busy = { ...pt, id: 'busy1', partial: false, streamUrl: process.env.FAKE_URL };
+    const downloading = old.ensureFile(busy);
+    assert.strictEqual(await old.progressiveFile(busy), undefined, 'no second download while one is in flight');
+    await downloading;
+
+    // re-picking a song while its preview downloads: both requests get the clip
+    fs.readdirSync(path.join(tmp, 'c4')).filter(n => n.startsWith('preview-')).forEach(n => fs.rmSync(path.join(tmp, 'c4', n)));
+    const both = await Promise.all([old.preview('slow song'), old.preview('slow song')]);
+    assert.ok(both[0] && both[1], 'concurrent previews of one song share the download');
 
     // offline list: full files only, titles from the search cache, id when unknown
     const off = path.join(tmp, 'offline');
