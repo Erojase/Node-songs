@@ -15,7 +15,7 @@ const countFile = path.join(tmp, 'calls');
 // Fake yt-dlp: search mode prints id/title/duration/url; download mode writes the -o file.
 const fake = path.join(tmp, 'fake-ytdlp.sh');
 fs.writeFileSync(fake, `#!/bin/bash
-echo x >> "${countFile}"
+echo "$*" >> "${countFile}"
 if [[ " $* " == *" -O "* ]]; then # extraction (search or watch url)
   printf 'abc123\\nSong Title\\nArtist Name\\n61\\n%s\\n' "$FAKE_URL"
 else
@@ -90,6 +90,8 @@ async function main() {
     const file3 = await f.ensureFile(t3);
     assert.strictEqual(calls(), before + 2, '1 re-extraction + 1 yt-dlp download');
     assert.ok(file3.endsWith('yyy.m4a') && fs.existsSync(file3));
+    const download = fs.readFileSync(countFile, 'utf8').trim().split('\n').pop()!;
+    assert.ok(download.includes(' -o ') && !download.includes('player_client'), `download uses the default client: ${download}`);
     process.env.FAKE_URL = saved;
     assert.ok(!fs.readdirSync(dir).some(n => n.endsWith('.part')));
 

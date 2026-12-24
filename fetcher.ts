@@ -302,23 +302,15 @@ export class Fetcher {
         fs.rmSync(part, { recursive: true, force: true });
         fs.mkdirSync(part);
         const t0 = Date.now();
-        log('ytdlp:start', { id, page: page.slice(-80), client: 'web_embedded' });
+        log('ytdlp:start', { id, page: page.slice(-80) });
         try {
             const args = [
                 page, '--no-playlist', '--no-warnings', '--no-check-formats', '--no-cache-dir',
                 '-f', 'bestaudio[ext=m4a]/bestaudio', '--ffmpeg-location', resourcesDir,
                 '-o', path.join(part, `${id}.%(ext)s`)
             ];
-            // web_embedded is the faster client but its URL is dead (403) about half the time and yt-dlp does not
-            // re-extract; the default client is slower (~10s) but reliable. A preview is playing in the meantime.
-            try {
-                await runYtDlp([...args, '--extractor-args', 'youtube:player_client=web_embedded'], 120_000);
-            } catch (e) {
-                log('ytdlp:retry', { id, err: String(e), ms: Date.now() - t0, client: 'default' });
-                fs.rmSync(part, { recursive: true, force: true });
-                fs.mkdirSync(part);
-                await runYtDlp(args, 120_000);
-            }
+            // default client only: web_embedded stopped offering audio-only formats, so trying it first just cost ~3s
+            await runYtDlp(args, 120_000);
             const file = fs.readdirSync(part).find(f => !f.endsWith('.part'));
             if (!file) throw new Error(`yt-dlp produced no file for ${id}`);
             const dest = path.join(this.dir, file);
