@@ -16,7 +16,9 @@ impl App {
     pub fn queue_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let row_bg = cx.theme().secondary;
+        let danger = cx.theme().danger;
         let closed = self.model.closed;
+        let hint = self.model.queue_hint();
         let upcoming = self.model.state.as_ref().map_or(&[][..], |s| &s.upcoming);
 
         v_flex()
@@ -29,19 +31,14 @@ impl App {
             .gap_1()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Up next"))
             .when(upcoming.is_empty(), |el| {
-                el.child(
-                    div()
-                        .py_4()
-                        .text_color(muted)
-                        .child("Nothing queued. Search for a song and choose “Add to queue”."),
-                )
+                el.child(div().py_4().text_color(muted).child(hint))
             })
             .children(upcoming.iter().enumerate().map(|(index, item)| {
+                // Waiting and ready are the normal course: only say what the user may notice.
                 let status = match item.state {
-                    ItemState::Queued => "Waiting",
-                    ItemState::Preparing => "Loading…",
-                    ItemState::Ready => "Ready",
-                    ItemState::Failed => "Couldn’t load",
+                    ItemState::Queued | ItemState::Ready => None,
+                    ItemState::Preparing => Some(("Loading…", muted)),
+                    ItemState::Failed => Some(("Couldn’t load", danger)),
                 };
                 h_flex()
                     .flex_shrink_0()
@@ -58,7 +55,9 @@ impl App {
                             .truncate()
                             .child(item.label.clone()),
                     )
-                    .child(div().text_sm().text_color(muted).child(status))
+                    .children(
+                        status.map(|(text, color)| div().text_sm().text_color(color).child(text)),
+                    )
                     .child(
                         Button::new(("remove", index))
                             .ghost()

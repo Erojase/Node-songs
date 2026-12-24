@@ -30,6 +30,7 @@ impl App {
             .gap_2()
             .border_r_1()
             .border_color(cx.theme().border)
+            .bg(cx.theme().secondary.opacity(0.4))
             .map(|el| match open {
                 Some(playlist) => el.children(self.playlist_songs(playlist, cx)),
                 None => el.children(self.playlist_list(cx)),
@@ -53,10 +54,9 @@ impl App {
                         .icon(Icon::new(IconName::Plus))
                         .tooltip("Create playlist")
                         .accessibility_label("Create playlist")
+                        .loading(self.model.creating.is_some())
                         .disabled(self.model.closed)
-                        .on_click(
-                            cx.listener(|app, _, window, cx| app.create_playlist(window, cx)),
-                        ),
+                        .on_click(cx.listener(|app, _, _, cx| app.create_playlist(cx))),
                 )
                 .into_any_element(),
             v_flex()
@@ -66,7 +66,11 @@ impl App {
                 .overflow_y_scroll()
                 .gap_1()
                 .when(playlists.is_empty(), |el| {
-                    el.child(div().text_color(muted).child("No playlists yet."))
+                    el.child(
+                        div().text_color(muted).child(
+                            "No playlists yet. Name one above to keep your favourite songs.",
+                        ),
+                    )
                 })
                 .children(playlists.iter().enumerate().map(|(index, playlist)| {
                     let name = playlist.name.clone();
@@ -88,7 +92,9 @@ impl App {
                                         .child(playlist.songs.len().to_string()),
                                 ),
                         )
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            // The name field goes away with the list; keep Space working.
+                            app.focus.focus(window, cx);
                             app.open_playlist = Some(name.clone());
                             cx.notify();
                         }))
@@ -139,7 +145,12 @@ impl App {
                 .into_any_element(),
             Button::new("add-current")
                 .icon(Icon::new(IconName::Plus))
-                .label("Add current song")
+                .label(if self.model.adding {
+                    "Adding…"
+                } else {
+                    "Add current song"
+                })
+                .loading(self.model.adding)
                 .disabled(closed || current.is_none())
                 .on_click(cx.listener({
                     let name = name.clone();
@@ -163,7 +174,11 @@ impl App {
                 .overflow_y_scroll()
                 .gap_1()
                 .when(playlist.songs.is_empty(), |el| {
-                    el.child(div().text_color(muted).child("No songs yet."))
+                    el.child(
+                        div()
+                            .text_color(muted)
+                            .child("No songs yet. Play a song, then choose “Add current song”."),
+                    )
                 })
                 .children(playlist.songs.iter().enumerate().map(|(index, song)| {
                     let name = name.clone();

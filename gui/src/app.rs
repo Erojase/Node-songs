@@ -14,14 +14,17 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
-    assets::IconName, div, prelude::FluentBuilder, px,
+    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Styled, Window, assets::IconName, div,
+    prelude::FluentBuilder, px,
 };
 
 pub struct App {
     engine: Option<Engine>,
     pub model: Model,
     search: Entity<InputState>,
+    /// Focus when no control has it, so Space reaches the window.
+    pub focus: FocusHandle,
     pub new_playlist: Entity<InputState>,
     /// The playlist whose songs the sidebar shows.
     pub open_playlist: Option<String>,
@@ -44,20 +47,21 @@ impl App {
         let volume = cx.new(|_| SliderState::new().max(100.));
 
         cx.subscribe_in(&search, window, |app, _, e: &InputEvent, window, cx| {
-            if matches!(e, InputEvent::PressEnter { .. }) {
-                app.submit(|query| Command::Play { query }, window, cx);
+            match e {
+                InputEvent::PressEnter { .. } => {
+                    app.submit(|query| Command::Play { query }, window, cx)
+                }
+                // The search buttons follow the text.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         })
         .detach();
-        cx.subscribe_in(
-            &new_playlist,
-            window,
-            |app, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    app.create_playlist(window, cx);
-                }
-            },
-        )
+        cx.subscribe_in(&new_playlist, window, |app, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                app.create_playlist(cx);
+            }
+        })
         .detach();
         cx.subscribe(&seek, |app, _, e: &SliderEvent, cx| {
             app.seeking = matches!(e, SliderEvent::Change(_));
@@ -89,6 +93,8 @@ impl App {
         })
         .detach();
 
+        search.update(cx, |s, cx| s.focus(window, cx));
+
         let mut model = Model::default();
         let engine = match engine {
             Ok((mut engine, mut events)) => {
@@ -117,6 +123,7 @@ impl App {
             engine,
             model,
             search,
+            focus: cx.focus_handle(),
             new_playlist,
             open_playlist: None,
             seek,
@@ -130,7 +137,17 @@ impl App {
         if self.model.apply(event) {
             self.send(Command::Playlists, cx);
         }
+        if let Some(name) = self.model.created()
+            && model::query(&self.new_playlist.read(cx).value()) == Some(name)
+        {
+            self.new_playlist
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
         if let Some(state) = &self.model.state {
+            // A song that ends mid-drag disables the slider, which then never sends Release.
+            if state.duration.is_none() {
+                self.seeking = false;
+            }
             if !self.seeking {
                 let (max, at) = (state.duration.unwrap_or(0.) as f32, state.position as f32);
                 self.seek.update(cx, |s, cx| {
@@ -164,16 +181,35 @@ impl App {
             .map_or(Playback::Idle, |s| s.playback)
     }
 
-    pub fn create_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.closed {
+    pub fn create_playlist(&mut self, cx: &mut Context<Self>) {
+        if self.model.closed || self.model.creating.is_some() {
             return;
         }
         let Some(name) = model::query(&self.new_playlist.read(cx).value()) else {
             return;
         };
         self.send(Command::PlaylistCreate { name }, cx);
-        self.new_playlist
-            .update(cx, |s, cx| s.set_value("", window, cx));
+    }
+
+    /// Space plays and pauses, unless it is being typed or a focused control uses it.
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        if key.key != "space" || key.modifiers.modified() || e.is_held {
+            return;
+        }
+        // A leading space means nothing in a text field, so an empty one does not count as typing.
+        let idle_field = [&self.search, &self.new_playlist].into_iter().any(|field| {
+            field.read(cx).focus_handle(cx).is_focused(window) && field.read(cx).value().is_empty()
+        });
+        let has_song = self
+            .model
+            .state
+            .as_ref()
+            .is_some_and(|s| s.current.is_some());
+        if has_song && !self.model.closed && (idle_field || self.focus.is_focused(window)) {
+            cx.stop_propagation();
+            self.send(Command::Toggle, cx);
+        }
     }
 
     fn submit(
@@ -197,10 +233,13 @@ impl App {
 impl Render for App {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let closed = self.model.closed;
+        let no_query = model::query(&self.search.read(cx).value()).is_none();
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .bg(background)
             .text_color(foreground)
             .child(
@@ -219,7 +258,7 @@ impl Render for App {
                             .large()
                             .icon(Icon::new(IconName::Play))
                             .label("Play")
-                            .disabled(closed)
+                            .disabled(closed || no_query)
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.submit(|query| Command::Play { query }, window, cx)
                             })),
@@ -229,7 +268,7 @@ impl Render for App {
                             .large()
                             .icon(Icon::new(IconName::Plus))
                             .label("Add to queue")
-                            .disabled(closed)
+                            .disabled(closed || no_query)
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.submit(|query| Command::Enqueue { query }, window, cx)
                             })),

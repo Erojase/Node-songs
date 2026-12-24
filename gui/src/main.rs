@@ -31,7 +31,7 @@ fn main() {
                     size(px(900.), px(640.)),
                     cx,
                 ))),
-                window_min_size: Some(size(px(640.), px(420.))),
+                window_min_size: Some(size(px(640.), px(480.))),
                 ..Default::default()
             };
             let engine = engine::Engine::spawn(engine::engine_command());

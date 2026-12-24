@@ -1,6 +1,6 @@
 //! What the window shows, built from engine events. No UI types here.
 
-use crate::protocol::{Command, Event, PlaylistView, StateEvent};
+use crate::protocol::{Command, Event, ItemState, Playback, PlaylistView, StateEvent};
 
 #[derive(Default)]
 pub struct Model {
@@ -10,13 +10,17 @@ pub struct Model {
     pub closed: bool,
     /// A song removal is in flight. Removal is by index, so a second click could hit the wrong song.
     pub removing: bool,
-    adding: bool,
+    /// A "Add current song" is in flight (it can take a search).
+    pub adding: bool,
+    /// The playlist being created, until the engine confirms or rejects it.
+    pub creating: Option<String>,
 }
 
 impl Model {
     pub fn sent(&mut self, command: &Command) {
         match command {
             Command::PlaylistAdd { .. } => self.adding = true,
+            Command::PlaylistCreate { name } => self.creating = Some(name.clone()),
             Command::PlaylistRemoveSong { .. } => self.removing = true,
             _ => {}
         }
@@ -30,16 +34,47 @@ impl Model {
             Event::Playlists { playlists } => {
                 self.playlists = playlists;
                 self.removing = false;
+                self.adding = false;
             }
             Event::Error { message } => {
                 eprintln!("engine error: {message}");
                 self.error = Some(friendly_error(&message));
                 self.removing = false;
+                self.creating = None;
                 return std::mem::take(&mut self.adding);
             }
             Event::Closed => self.closed = true,
         }
         false
+    }
+
+    /// The name of the playlist just created, reported once.
+    pub fn created(&mut self) -> Option<String> {
+        let name = self.creating.as_ref()?;
+        if !self.playlists.iter().any(|p| &p.name == name) {
+            return None;
+        }
+        self.creating.take()
+    }
+
+    /// The current song is being found and nothing is audible yet.
+    pub fn loading(&self) -> bool {
+        !self.closed
+            && self.state.as_ref().is_some_and(|s| {
+                s.playback == Playback::Idle
+                    && s.current
+                        .as_ref()
+                        .is_some_and(|c| c.state == ItemState::Preparing)
+            })
+    }
+
+    /// What an empty "Up next" says: first how to play, then how to queue.
+    pub fn queue_hint(&self) -> &'static str {
+        if self.state.as_ref().is_some_and(|s| s.current.is_some()) {
+            "Nothing queued. Search for another song and choose “Add to queue”."
+        } else {
+            "Type a song or artist above and press Enter. The best match starts playing."
+        }
     }
 }
 
@@ -144,6 +179,40 @@ mod tests {
         assert!(!m.closed);
         m.apply(Event::Closed);
         assert!(m.closed);
+    }
+
+    #[test]
+    fn tracks_pending_work_and_hints() {
+        let mut m = Model::default();
+        assert!(m.queue_hint().contains("press Enter"));
+        let state = r#"{"event":"state","playback":"idle","current":{"label":"x","state":"preparing","title":"x","artist":null,"link":null},"position":0,"duration":null,"volume":40,"upcoming":[]}"#;
+        m.apply(serde_json::from_str(state).unwrap());
+        assert!(m.loading());
+        assert!(m.queue_hint().contains("Add to queue"));
+
+        m.sent(&Command::PlaylistCreate { name: "p".into() });
+        assert_eq!(m.created(), None);
+        let playlists = r#"{"event":"playlists","playlists":[{"name":"p","songs":[]}]}"#;
+        m.apply(serde_json::from_str(playlists).unwrap());
+        assert_eq!(m.created().as_deref(), Some("p"));
+        assert_eq!(m.created(), None);
+
+        m.sent(&Command::PlaylistCreate { name: "p".into() });
+        m.apply(Event::Error {
+            message: "Playlist \"p\" already exists".into(),
+        });
+        assert_eq!(m.creating, None);
+
+        m.sent(&Command::PlaylistAdd {
+            name: "p".into(),
+            song: "x".into(),
+            link: None,
+        });
+        assert!(m.adding);
+        m.apply(serde_json::from_str(playlists).unwrap());
+        assert!(!m.adding);
+        m.apply(Event::Closed);
+        assert!(!m.loading());
     }
 
     #[test]
