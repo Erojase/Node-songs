@@ -40,7 +40,7 @@ export class Menu {
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, private playlist: Playlist, private input: Input, settings: Settings) {
+    constructor(private player: Player, private playlist: Playlist, private input: Input, private settings: Settings) {
         this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"));
         const ctx: ScreenContext = {
             theme: this.theme,
@@ -233,6 +233,7 @@ export class Menu {
 
     private volume(delta: number) {
         this.player.volume = Math.min(100, Math.max(0, this.player.volume + delta));
+        this.settings.set("volume", this.player.volume);
         this.setToast(`Volume ${this.player.volume}%`);
     }
 

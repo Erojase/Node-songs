@@ -17,7 +17,7 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     const input = new Input();
     const press = async (name: string) => { (input as any).push({ name, ch: "" }); await tick(); };
     const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0, currentTrack: undefined as any };
-    const values: any = { cacheSizeMb: 500, cacheAgeDays: 30, streamTtlHours: 1, progressive: false };
+    const values: any = { cacheSizeMb: 500, cacheAgeDays: 30, streamTtlHours: 1, progressive: false, volume: 50 };
     const settings = { get: (k: string) => values[k], set: (k: string, v: unknown) => { values[k] = v; } };
     const menu = new Menu(player as any, {} as any, input, settings as any);
     void menu.run();
@@ -32,6 +32,10 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     for (const label of ["List Playlists", "Create Playlist", "Play Playlist", "Add Song"]) assert.ok(frame.includes(label), label);
     await press("escape");
     assert.strictEqual(selected(), "Playlists", "esc leaves the submenu");
+
+    for (const ch of ["-", "-", "+"]) { (input as any).push({ name: "", ch }); await tick(); }
+    assert.strictEqual(values.volume, player.volume, "+/- saves the volume");
+    assert.ok(player.volume < 50);
 
     // settings screen: edit a number, reject a bad one, toggle a boolean
     while (selected() !== "Settings") await press("down");

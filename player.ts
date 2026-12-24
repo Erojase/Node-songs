@@ -57,7 +57,7 @@ export class Player {
     private waiting = false;
     private streaming: Streaming | undefined;
 
-    private volumePercent = 100;
+    private volumePercent: number;
     // Position while there is no process to ask (waiting, or paused after the process went away).
     private basePos = 0;
     private durationSec: number | undefined = undefined;
@@ -137,6 +137,8 @@ export class Player {
         this.fetcher = opts?.fetcher ?? new Fetcher();
         this.previewDelayMs = opts?.previewDelayMs ?? 1500;
         this.settings = opts?.settings ?? new Settings();
+        const saved = this.settings.get('volume'); // settings.json is hand-editable
+        this.volumePercent = Number.isFinite(saved) ? Math.min(100, Math.max(0, saved)) : 100;
         fs.mkdirSync(this.dir, { recursive: true });
         this.pruneCache(this.settings.get('cacheAgeDays'));
     }

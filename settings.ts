@@ -7,6 +7,7 @@ export interface SettingsData {
     cacheAgeDays: number;     // delete files older than N days on startup; 0 = off
     streamTtlHours: number;   // how long stream URLs in the search cache are trusted
     progressive: boolean;     // pipe playback while downloading
+    volume: number;           // 0-100, restored on the next launch
 }
 
 const DEFAULTS: SettingsData = {
@@ -14,6 +15,7 @@ const DEFAULTS: SettingsData = {
     cacheAgeDays: 30,
     streamTtlHours: 1,
     progressive: false,
+    volume: 100,
 };
 
 const FILE = path.join(appDir, 'settings.json');

@@ -50,6 +50,12 @@ function fake(pv: string | undefined | 'none') {
 const mk = (f: FetcherLike) => { const p = new Player({ fetcher: f, previewDelayMs: 150 }); p.volume = 0; return p; };
 
 async function main() {
+    // the saved volume is applied at startup; a bad hand edit is clamped or ignored
+    for (const [saved, want] of [[35, 35], [250, 100], [-5, 0], ['loud', 100]] as const) {
+        const settings: any = { get: (k: string) => (k === 'volume' ? saved : 0) };
+        assert.strictEqual(new Player({ fetcher: fake('none'), settings }).volume, want, `saved volume ${saved}`);
+    }
+
     const clip3 = sine('clip3.wav', 3), clip8 = sine('clip8.wav', 8), full10 = sine('full10.wav', 10), full5 = sine('full5.wav', 5), full2 = sine('full2.wav', 2);
     const idle = (p: Player) => until(() => p.state === PlayerState.Idle, 'should go idle', 15000);
 

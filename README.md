@@ -42,7 +42,7 @@ To compare first-range, preview, and full-download timings for one query, run `n
 - Text prompts: enter confirms, escape cancels.
 - Play/pause media key works globally. macOS needs the terminal app to be allowed under
   System Settings → Privacy & Security → Accessibility (and Input Monitoring); without it the key is ignored and the rest still works.
-- Volume changes apply immediately.
+- Volume changes apply immediately and are remembered for the next launch.
 - Press l on the main screen or choose Lyrics to view timed lyrics for the current track. Use left/right to seek; the current line follows playback. LRCLIB is queried on demand and candidates are shown when metadata matching is uncertain.
 
 On macOS the current song also appears in Control Center's Now Playing, with play/pause, next, seek and media keys. The helper needs `swiftc` (Xcode command line tools); rerun `utils/resourceProvision.sh` to build it.
