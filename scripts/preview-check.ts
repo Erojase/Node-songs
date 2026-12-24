@@ -14,6 +14,8 @@ const sine = (name: string, sec: number) => {
     execFileSync(ff, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', `sine=frequency=440:duration=${sec}`, f]);
     return f;
 };
+const age = (file: string) => fs.utimesSync(file, new Date(0), new Date(0));
+const recent = (file: string) => Date.now() - fs.statSync(file).mtimeMs < 60_000;
 const alive = (file: string) => { try { execFileSync('pgrep', ['-f', file]); return true; } catch { return false; } };
 const pid = (file: string) => String(execFileSync('pgrep', ['-f', file])).trim();
 const count = () => { try { return String(execFileSync('pgrep', ['-f', tmp])).trim().split('\n').length; } catch { return 0; } };
@@ -56,7 +58,9 @@ async function main() {
         const f = fake(clip3);
         const p = mk(f);
         const pr = p.playQuery({ keyword: 'a' }, () => {});
+        age(full5);
         await sleep(30); f.release(full5); await pr;
+        assert.ok(recent(full5), 'playing a file updates its mtime');
         assert.strictEqual(f.previewCalls, 0);
         assert.ok(alive(full5) && !alive(clip3));
         p.pause();
@@ -70,8 +74,10 @@ async function main() {
         assert.ok(alive(clip3), 'preview should play');
         await sleep(600);
         const before = p.position;
+        age(full5);
         const t0 = Date.now(); f.release(full5);
         await until(() => alive(full5) && !alive(clip3), 'full should replace the preview');
+        assert.ok(recent(full5), 'swapping to the full file updates its mtime');
         console.log(`handover ~${Date.now() - t0}ms (release -> new mpv visible)`);
         assert.ok(p.position >= before - 0.3, `position jumped back ${before} -> ${p.position}`);
         assert.strictEqual(p.duration, 10);

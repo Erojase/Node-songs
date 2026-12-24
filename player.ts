@@ -300,6 +300,7 @@ export class Player {
         this.pv = undefined;
         this.waiting = false;
         this.currentSongPath = o.v.file;
+        this.markPlayed(o.v.file);
         this.durationSec = o.v.track.durationSec ?? probeDuration(o.v.file);
         this.swap(t);
     }
@@ -385,9 +386,16 @@ export class Player {
         this.pv = undefined;
         this.waiting = false;
         this.currentSongPath = source;
+        this.markPlayed(source);
         this.finishCallback = onFinish;
         this.durationSec = durationSec ?? (/^https?:\/\//i.test(source) ? undefined : probeDuration(source));
         this.launch(Math.max(0, startAt ?? 0), false);
+    }
+
+    // pruneCache and evictBySize go by mtime, so a played file must look fresh.
+    private markPlayed(file: string): void {
+        const now = new Date();
+        try { fs.utimesSync(file, now, now); } catch { /* a URL, or deleted meanwhile: playback reports it */ }
     }
 
     public play_pause(): void {
