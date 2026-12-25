@@ -75,8 +75,9 @@ pub fn engine_command() -> Command {
                 return "engine".into();
             };
             // a macOS bundle keeps non-executables out of Contents/MacOS, or it cannot be signed
-            if cfg!(target_os = "macos") && !beside.is_dir() {
-                beside.with_file_name("../Resources/engine")
+            let bundled = beside.with_file_name("../Resources/engine");
+            if cfg!(target_os = "macos") && !beside.is_dir() && bundled.is_dir() {
+                bundled
             } else {
                 beside
             }

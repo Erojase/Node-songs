@@ -1,9 +1,8 @@
-import fs from "fs";
 import path from "path";
 import { Input } from "./input";
 import { startHotkeys } from "./hotkeys";
 import { Menu } from "./menu";
-import { mpvBin } from "./mpv";
+import { mpvInstalled } from "./mpv";
 import { Player } from "./player";
 import { Playlist } from "./playlist";
 import { Fetcher } from "./fetcher";
@@ -12,7 +11,7 @@ import { dataDir } from "./paths";
 import { startNowPlaying } from "./platform/nowplaying";
 
 async function main() {
-    if (!fs.existsSync(mpvBin())) {
+    if (!mpvInstalled()) {
         console.error("mpv not found. Run: bash utils/resourceProvision.sh");
         process.exit(1);
     }

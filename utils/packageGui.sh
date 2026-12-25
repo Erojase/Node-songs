@@ -47,7 +47,8 @@ fi
 
 # the engine must find everything beside itself
 data=$(mktemp -d)
-echo '{"cmd":"playlists"}' | SOUNDBOUND_DATA_DIR="$data" "$engine/node" "$engine/engine.js" | grep -q '"playlists"'
+out=$(echo '{"cmd":"playlists"}' | SOUNDBOUND_DATA_DIR="$data" "$engine/node" "$engine/engine.js") || true
+grep -q '"playlists"' <<<"$out" || { echo "engine smoke test failed: $out" >&2; exit 1; }
 rm -rf "$data"
 
 tar -czf "dist/Soundbound-$name.tar.gz" -C "$stage" "$(basename "$root")"

@@ -2,7 +2,6 @@
 // stdout carries protocol lines only, so everything else that logs goes to stderr.
 console.log = console.info = console.debug = console.error;
 
-import fs from "fs";
 import path from "path";
 import { createInterface } from "readline";
 import { Covers } from "./covers";
@@ -10,7 +9,7 @@ import { createEngine, type EngineEvent } from "./engine-core";
 import { Fetcher } from "./fetcher";
 import { History } from "./history";
 import { LyricsClient } from "./lyrics";
-import { mpvBin } from "./mpv";
+import { mpvInstalled } from "./mpv";
 import { startNowPlaying } from "./platform/nowplaying";
 import { dataDir } from "./paths";
 import { Player, PlayerState } from "./player";
@@ -21,7 +20,7 @@ import { searchYoutube } from "./sources";
 import { youtubePlaylist, youtubeRelated } from "./sources/youtube-ytdlp";
 
 function main() {
-    if (!fs.existsSync(mpvBin())) {
+    if (!mpvInstalled()) {
         process.stdout.write(JSON.stringify({ event: "error", message: "mpv not found" }) + "\n");
         process.exitCode = 1;
         return;

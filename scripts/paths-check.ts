@@ -6,11 +6,17 @@ delete process.env.MPV_BIN;
 
 (async () => {
     const { dataDir } = await import("../paths");
-    const { mpvBin, mpvArgs } = await import("../mpv");
+    const { mpvBin, mpvArgs, mpvInstalled } = await import("../mpv");
 
     assert.equal(dataDir, process.env.SOUNDBOUND_DATA_DIR);
     assert.ok(mpvBin("win32").endsWith(path.join("resources", "mpv", "mpv.exe")));
     assert.strictEqual(mpvBin("linux"), "mpv");
+    // a bare name is found on PATH, not beside the current directory
+    const node = path.basename(process.execPath), searched = process.env.PATH;
+    process.env.PATH = path.dirname(process.execPath);
+    assert.ok(mpvInstalled(node) && mpvInstalled(process.execPath));
+    assert.ok(!mpvInstalled("package.json") && !mpvInstalled(path.join("no", "such", "mpv")));
+    process.env.PATH = searched;
     assert.ok(mpvBin("darwin").endsWith(path.join("mpv.app", "Contents", "MacOS", "mpv")));
 
     const song = path.join(dataDir, "temp", "audio", "a.m4a");

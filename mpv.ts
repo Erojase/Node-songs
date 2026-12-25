@@ -11,6 +11,12 @@ export function mpvBin(platform: NodeJS.Platform = process.platform): string {
     return process.env.MPV_BIN ?? (platform === 'linux' ? 'mpv' : path.join(appDir, 'resources', ...bundled));
 }
 
+/** A bare name (Linux) is looked up on PATH, as spawn does. */
+export function mpvInstalled(bin = mpvBin()): boolean {
+    const dirs = bin === path.basename(bin) ? (process.env.PATH ?? '').split(path.delimiter) : [''];
+    return dirs.some(dir => fs.existsSync(path.join(dir, bin)));
+}
+
 /** mpv's volume curve is cubic; this maps the linear UI scale (0-100) onto it. */
 export function mpvVolume(volume: number): number {
     return 100 * Math.cbrt(volume / 100);
