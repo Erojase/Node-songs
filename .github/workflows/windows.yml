@@ -2,9 +2,7 @@ name: windows
 
 on:
   push:
-    branches: [main, feat/windows-gui]
-  pull_request:
-  workflow_dispatch:
+    branches: [main]
 
 permissions:
   contents: read
@@ -160,7 +158,6 @@ jobs:
 
   release:
     needs: [version, build, unix]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
