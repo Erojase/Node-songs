@@ -14,7 +14,12 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv 
 
 ## Windows (64-bit, 10 or later)
 
-Run `Soundbound-Setup.exe`, the artifact of the `windows` GitHub Actions workflow. The installer is not signed, so SmartScreen warns first: choose **More info**, then **Run anyway**. It installs for the current user, without admin rights, into `%LOCALAPPDATA%\Programs\Soundbound`, and adds Start menu and desktop shortcuts. Licences of the bundled programs are in its `licenses` folder, with links to the source code of the GPL ones: [ffmpeg 9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1) and [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0).
+Every push to `main` publishes a GitHub release with the desktop app for Windows, macOS and Linux:
+
+- macOS 15 or later: unpack `Soundbound-macos-arm64.tar.gz` (or `-x64` on Intel). The app is not notarized, so run `xattr -dr com.apple.quarantine Soundbound.app` once. On Apple Silicon the bundled ffmpeg needs Rosetta.
+- Linux x64: install `mpv` and `ffmpeg`, unpack `Soundbound-linux-x64.tar.gz` and run `soundbound/soundbound`.
+
+On Windows, run `Soundbound-Setup.exe`. The installer is not signed, so SmartScreen warns first: choose **More info**, then **Run anyway**. It installs for the current user, without admin rights, into `%LOCALAPPDATA%\Programs\Soundbound`, and adds Start menu and desktop shortcuts. Licences of the bundled programs are in its `licenses` folder, with links to the source code of the GPL ones: [ffmpeg 9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1) and [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0).
 
 Playlists, settings, downloaded songs and covers (YouTube thumbnails, at most 1,000) are kept in `%LOCALAPPDATA%\Soundbound`; uninstalling leaves them. The Windows app has no song history. Its **Lyrics** button shows the best LRCLIB match, without the list of matches of the terminal app. If something goes wrong, `engine.log` in that folder has the technical details.
 

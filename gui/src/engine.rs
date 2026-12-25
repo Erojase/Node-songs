@@ -71,11 +71,17 @@ pub fn engine_command() -> Command {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             let exe = std::env::current_exe().unwrap_or_default();
-            exe.parent()
-                .map(|d| d.join("engine"))
-                .unwrap_or_else(|| "engine".into())
+            let Some(beside) = exe.parent().map(|d| d.join("engine")) else {
+                return "engine".into();
+            };
+            // a macOS bundle keeps non-executables out of Contents/MacOS, or it cannot be signed
+            if cfg!(target_os = "macos") && !beside.is_dir() {
+                beside.with_file_name("../Resources/engine")
+            } else {
+                beside
+            }
         });
-    let node = dir.join("node.exe");
+    let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
     let mut cmd = Command::new(if node.is_file() { node } else { "node".into() });
     cmd.arg(dir.join("engine.js"));
     let data = std::env::var_os("SOUNDBOUND_DATA_DIR")

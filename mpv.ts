@@ -7,7 +7,8 @@ import { appDir } from './paths';
 
 export function mpvBin(platform: NodeJS.Platform = process.platform): string {
     const bundled = platform === 'win32' ? ['mpv', 'mpv.exe'] : ['mpv.app', 'Contents', 'MacOS', 'mpv'];
-    return process.env.MPV_BIN ?? path.join(appDir, 'resources', ...bundled);
+    // no portable mpv build exists for Linux: use the installed one
+    return process.env.MPV_BIN ?? (platform === 'linux' ? 'mpv' : path.join(appDir, 'resources', ...bundled));
 }
 
 /** mpv's volume curve is cubic; this maps the linear UI scale (0-100) onto it. */

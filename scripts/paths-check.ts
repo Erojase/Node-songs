@@ -10,6 +10,7 @@ delete process.env.MPV_BIN;
 
     assert.equal(dataDir, process.env.SOUNDBOUND_DATA_DIR);
     assert.ok(mpvBin("win32").endsWith(path.join("resources", "mpv", "mpv.exe")));
+    assert.strictEqual(mpvBin("linux"), "mpv");
     assert.ok(mpvBin("darwin").endsWith(path.join("mpv.app", "Contents", "MacOS", "mpv")));
 
     const song = path.join(dataDir, "temp", "audio", "a.m4a");

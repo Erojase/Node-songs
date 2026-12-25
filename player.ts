@@ -19,6 +19,7 @@ const resourcesDir = path.join(appDir, 'resources');
 const win = process.platform === 'win32';
 
 function bin(name: string): string {
+    if (process.platform === 'linux') return name; // the installed one
     return path.join(resourcesDir, win && !name.endsWith('.exe') ? name + '.exe' : name);
 }
 

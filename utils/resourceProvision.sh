@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Downloads yt-dlp, ffmpeg and mpv (macOS) into ./resources, verifying sha256.
+# On Linux only yt-dlp: ffmpeg and mpv come from the system packages.
 # Existing binaries are kept; pass --force to re-download.
 set -euo pipefail
 
@@ -25,6 +26,19 @@ fi
 MPV_URL="https://github.com/mpv-player/mpv/releases/download/v${MPV_VERSION}/${MPV_ASSET}"
 
 [[ "${1:-}" == "--force" ]] && rm -rf resources
+
+if [[ $(uname) == Linux ]]; then
+    mkdir -p resources && cd resources
+    if [[ ! -e _internal ]]; then
+        curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_linux.zip" -o yt-dlp.zip
+        echo "37490532c844b62736f0625b355ef7af7f9006ffc7a7fcb51a4a0edd07294367  yt-dlp.zip" | sha256sum -c - >/dev/null
+        unzip -oq yt-dlp.zip && rm yt-dlp.zip
+    fi
+    chmod +x yt-dlp_linux
+    ./yt-dlp_linux --version >/dev/null
+    echo "resources ready (install mpv and ffmpeg with your package manager)"
+    exit
+fi
 
 mkdir -p resources
 cd resources

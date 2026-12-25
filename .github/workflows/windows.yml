@@ -97,3 +97,53 @@ jobs:
           name: Soundbound-Setup
           path: dist/Soundbound-Setup.exe
           if-no-files-found: error
+
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x64 }
+          - { os: ubuntu-22.04, name: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mpv ffmpeg libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libzstd-dev libvulkan-dev
+      - run: npm ci
+      - run: bash utils/resourceProvision.sh
+      - run: npm run build:engine
+      - run: rustup toolchain install
+        working-directory: gui
+      - run: cargo test
+        working-directory: gui
+      - run: cargo build --release
+        working-directory: gui
+      - run: bash utils/packageGui.sh ${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Soundbound-${{ matrix.name }}
+          path: dist/Soundbound-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [build, unix]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "build-$GITHUB_RUN_NUMBER" Soundbound-Setup.exe Soundbound-*.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Soundbound build $GITHUB_RUN_NUMBER" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
