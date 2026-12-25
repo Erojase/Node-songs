@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs the built GUI, its engine and Node into dist/Soundbound-<name>.tar.gz (macOS and Linux).
+# Packs the built GUI, its engine and Node into dist/Soundbound-<name>.dmg (macOS) or .tar.gz (Linux).
 # Needs: resources/ provisioned, `npm run build:engine`, `cargo build --release` in gui/.
 set -euo pipefail
 
@@ -28,7 +28,7 @@ if [[ $(uname) == Darwin ]]; then
     sips -z 512 512 "$stage/icon.png" >/dev/null
     sips -s format icns "$stage/icon.png" --out "$root/Contents/Resources/icon.icns" >/dev/null
     rm "$stage/icon.png"
-    cat > "$root/Contents/Info.plist" <<'PLIST'
+    cat > "$root/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -37,7 +37,7 @@ if [[ $(uname) == Darwin ]]; then
     <key>CFBundleName</key><string>Soundbound</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>icon</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION:-0.0.0}</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -51,4 +51,9 @@ out=$(echo '{"cmd":"playlists"}' | SOUNDBOUND_DATA_DIR="$data" "$engine/node" "$
 grep -q '"playlists"' <<<"$out" || { echo "engine smoke test failed: $out" >&2; exit 1; }
 rm -rf "$data"
 
-tar -czf "dist/Soundbound-$name.tar.gz" -C "$stage" "$(basename "$root")"
+if [[ $(uname) == Darwin ]]; then
+    ln -s /Applications "$stage/Applications" # drag the app onto it to install
+    hdiutil create -volname Soundbound -srcfolder "$stage" -ov -format UDZO "dist/Soundbound-$name.dmg"
+else
+    tar -czf "dist/Soundbound-$name.tar.gz" -C "$stage" "$(basename "$root")"
+fi

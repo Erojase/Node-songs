@@ -1,8 +1,12 @@
 ; Built by .github/workflows/windows.yml from the files staged in dist\stage.
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+
 [Setup]
 AppId={{6F3B2C1A-9D4E-4B7A-A1C5-8E2F0D9B7A34}
 AppName=Soundbound
-AppVersion=1.0.0
+AppVersion={#AppVersion}
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Soundbound
 DisableProgramGroupPage=yes

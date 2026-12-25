@@ -9,8 +9,27 @@ on:
 permissions:
   contents: read
 
+concurrency: # two pushes at once would pick the same version
+  group: windows-${{ github.ref }}
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      # The highest X.Y.Z tag with the patch bumped; tag a higher one by hand to bump minor or major.
+      - id: next
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/" --jq '.[].ref')
+          last=$(sed 's|refs/tags/||' <<<"$tags" | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1 || true)
+          last=${last:-0.0.0}
+          echo "version=${last%.*}.$((${last##*.} + 1))" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
+    needs: version
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -90,8 +109,10 @@ jobs:
             $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe"
           }
           $exe = @($iscc)[-1].FullName
-          & $exe installer/soundbound.iss
+          & $exe "/DAppVersion=$env:VERSION" installer/soundbound.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v4
         with:
           name: Soundbound-Setup
@@ -99,6 +120,7 @@ jobs:
           if-no-files-found: error
 
   unix:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -128,14 +150,16 @@ jobs:
       - run: cargo build --release
         working-directory: gui
       - run: bash utils/packageGui.sh ${{ matrix.name }}
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v4
         with:
           name: Soundbound-${{ matrix.name }}
-          path: dist/Soundbound-${{ matrix.name }}.tar.gz
+          path: dist/Soundbound-${{ matrix.name }}.${{ runner.os == 'macOS' && 'dmg' || 'tar.gz' }}
           if-no-files-found: error
 
   release:
-    needs: [build, unix]
+    needs: [version, build, unix]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -144,6 +168,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: gh release create "build-$GITHUB_RUN_NUMBER" Soundbound-Setup.exe Soundbound-*.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Soundbound build $GITHUB_RUN_NUMBER" --generate-notes
+      - run: gh release create "$VERSION" Soundbound-Setup.exe Soundbound-*.tar.gz Soundbound-*.dmg --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Soundbound $VERSION" --generate-notes
         env:
+          VERSION: ${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}

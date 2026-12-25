@@ -14,9 +14,9 @@ The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv 
 
 ## Windows (64-bit, 10 or later)
 
-Every push to `main` publishes a GitHub release with the desktop app for Windows, macOS and Linux:
+Every push to `main` publishes a GitHub release with the desktop app for Windows, macOS and Linux. Releases are numbered `X.Y.Z` and each one bumps the patch; to bump the minor or major, push a tag such as `0.1.0` and the next release is `0.1.1`.
 
-- macOS 15 or later: unpack `Soundbound-macos-arm64.tar.gz` (or `-x64` on Intel). The app is not notarized, so run `xattr -dr com.apple.quarantine Soundbound.app` once. On Apple Silicon the bundled ffmpeg needs Rosetta.
+- macOS 15 or later: open `Soundbound-macos-arm64.dmg` (or `-x64` on Intel) and drag Soundbound onto Applications. The app is not notarized, so run `xattr -dr com.apple.quarantine /Applications/Soundbound.app` once. On Apple Silicon the bundled ffmpeg needs Rosetta.
 - Linux x64: install `mpv` and `ffmpeg`, unpack `Soundbound-linux-x64.tar.gz` and run `soundbound/soundbound`.
 
 On Windows, run `Soundbound-Setup.exe`. The installer is not signed, so SmartScreen warns first: choose **More info**, then **Run anyway**. It installs for the current user, without admin rights, into `%LOCALAPPDATA%\Programs\Soundbound`, and adds Start menu and desktop shortcuts. Licences of the bundled programs are in its `licenses` folder, with links to the source code of the GPL ones: [ffmpeg 9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1) and [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0).
