@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Downloads yt-dlp, ffmpeg and mpv (macOS) into ./resources, verifying sha256.
-# On Linux only yt-dlp: ffmpeg and mpv come from the system packages.
+# Downloads yt-dlp, ffmpeg and mpv into ./resources, verifying sha256.
 # Existing binaries are kept; pass --force to re-download.
 set -euo pipefail
 
@@ -25,9 +24,16 @@ else
 fi
 MPV_URL="https://github.com/mpv-player/mpv/releases/download/v${MPV_VERSION}/${MPV_ASSET}"
 
+LINUX_MPV_URL="https://github.com/pkgforge-dev/mpv-AppImage/releases/download/v0.42.0%402026-12-11_1797008334/mpv-v0.42.0-anylinux-x86_64.AppImage"
+LINUX_MPV_SHA256="837b501955a2717e58cdf1575b2e488badd0935f35abcfd98607d6b33df0cf36"
+LINUX_FFMPEG_VERSION="n9.1-63-g97bfcd7fe3"
+LINUX_FFMPEG_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-27-12-42/ffmpeg-${LINUX_FFMPEG_VERSION}-linux64-gpl-9.1.tar.xz"
+LINUX_FFMPEG_SHA256="a6ed69a1035b983c6944a29adb93344f31040953baac9f841c179491737187dc"
+
 [[ "${1:-}" == "--force" ]] && rm -rf resources
 
 if [[ $(uname) == Linux ]]; then
+    [[ $(uname -m) == x86_64 ]] || { echo "Linux resources are only pinned for x86_64" >&2; exit 1; }
     mkdir -p resources && cd resources
     if [[ ! -e _internal ]]; then
         curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_linux.zip" -o yt-dlp.zip
@@ -36,7 +42,29 @@ if [[ $(uname) == Linux ]]; then
     fi
     chmod +x yt-dlp_linux
     ./yt-dlp_linux --version >/dev/null
-    echo "resources ready (install mpv and ffmpeg with your package manager)"
+
+    if [[ ! -x mpv ]]; then
+        curl -fsSL "$LINUX_MPV_URL" -o mpv.download
+        echo "$LINUX_MPV_SHA256  mpv.download" | sha256sum -c - >/dev/null
+        mv mpv.download mpv
+        chmod +x mpv
+    fi
+    ./mpv --version >/dev/null
+
+    if [[ ! -x ffmpeg ]]; then
+        curl -fsSL "$LINUX_FFMPEG_URL" -o ffmpeg.tar.xz
+        echo "$LINUX_FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c - >/dev/null
+        rm -rf ffmpeg.tmp
+        mkdir ffmpeg.tmp
+        tar -xJf ffmpeg.tar.xz -C ffmpeg.tmp
+        ffmpeg_bin=$(find ffmpeg.tmp -type f -path '*/bin/ffmpeg' -print -quit)
+        [[ -n "$ffmpeg_bin" ]] || { echo "ffmpeg binary missing from archive" >&2; exit 1; }
+        cp "$ffmpeg_bin" ffmpeg
+        rm -rf ffmpeg.tmp ffmpeg.tar.xz
+        chmod +x ffmpeg
+    fi
+    ./ffmpeg -version >/dev/null
+    echo "resources ready"
     exit
 fi
 

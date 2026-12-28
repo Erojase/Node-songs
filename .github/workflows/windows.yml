@@ -137,7 +137,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y mpv ffmpeg libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libzstd-dev libvulkan-dev
+          sudo apt-get install -y unzip xz-utils libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libzstd-dev libvulkan-dev
       - run: npm ci
       - run: bash utils/resourceProvision.sh
       - run: npm run build:engine

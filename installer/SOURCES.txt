@@ -10,6 +10,16 @@ mpv 0.42.0 (engine\resources\mpv)
   Archive: https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz
   Build:   https://github.com/mpv-player/mpv/releases/tag/v0.42.0
 
+Linux ffmpeg n9.1-63-g97bfcd7fe3 (engine/resources/ffmpeg, static GPL build)
+  Source:  https://github.com/FFmpeg/FFmpeg/tree/n9.1
+  Build:   https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-27-12-42
+  SHA-256: a6ed69a1035b983c6944a29adb93344f31040953baac9f841c179491737187dc
+
+Linux mpv 0.42.0 (engine/resources/mpv, AppImage)
+  Source:  https://github.com/mpv-player/mpv/tree/v0.42.0
+  Build:   https://github.com/pkgforge-dev/mpv-AppImage/releases/tag/v0.42.0%402026-12-11_1797008334
+  SHA-256: 837b501955a2717e58cdf1575b2e488badd0935f35abcfd98607d6b33df0cf36
+
 Font embedded in soundbound.exe, under the SIL Open Font License (BricolageGrotesque-OFL.txt).
 
 Bricolage Grotesque, unmodified: ofl/bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf

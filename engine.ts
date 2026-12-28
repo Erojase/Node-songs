@@ -9,7 +9,6 @@ import { createEngine, type EngineEvent } from "./engine-core";
 import { Fetcher } from "./fetcher";
 import { History } from "./history";
 import { LyricsClient } from "./lyrics";
-import { mpvInstalled } from "./mpv";
 import { startNowPlaying } from "./platform/nowplaying";
 import { dataDir } from "./paths";
 import { Player, PlayerState } from "./player";
@@ -20,11 +19,6 @@ import { searchYoutube } from "./sources";
 import { youtubePlaylist, youtubeRelated } from "./sources/youtube-ytdlp";
 
 function main() {
-    if (!mpvInstalled()) {
-        process.stdout.write(JSON.stringify({ event: "error", message: "mpv not found" }) + "\n");
-        process.exitCode = 1;
-        return;
-    }
     // process.exit (not a signal death) runs the handlers that kill mpv and the helpers
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(0));
     process.stdout.on("error", () => process.exit(0)); // the GUI is gone

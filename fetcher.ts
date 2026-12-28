@@ -325,7 +325,8 @@ export class Fetcher {
         try {
             const args = [
                 page, '--no-playlist', '--no-warnings', '--no-check-formats', '--no-cache-dir',
-                '-f', 'bestaudio[ext=m4a]/bestaudio', ...(process.platform === 'linux' ? [] : ['--ffmpeg-location', resourcesDir]),
+                '-f', 'bestaudio[ext=m4a]/bestaudio',
+                ...(process.platform === 'linux' && !fs.existsSync(path.join(resourcesDir, 'ffmpeg')) ? [] : ['--ffmpeg-location', resourcesDir]),
                 '-o', path.join(part, `${id}.%(ext)s`)
             ];
             // default client only: web_embedded stopped offering audio-only formats, so trying it first just cost ~3s

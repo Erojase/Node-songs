@@ -6,7 +6,7 @@ import { Crossfade, crossfade } from './crossfade';
 import { appDir, dataDir } from './paths';
 import { Fetcher, ProgressiveFile, Track } from './fetcher';
 import { log } from './log';
-import { Mpv } from './mpv';
+import { Mpv, mpvInstalled } from './mpv';
 import { Settings } from './settings';
 
 export enum PlayerState {
@@ -19,7 +19,10 @@ const resourcesDir = path.join(appDir, 'resources');
 const win = process.platform === 'win32';
 
 function bin(name: string): string {
-    if (process.platform === 'linux') return name; // the installed one
+    if (process.platform === 'linux') {
+        const packaged = path.join(resourcesDir, name);
+        return fs.existsSync(packaged) ? packaged : name;
+    }
     return path.join(resourcesDir, win && !name.endsWith('.exe') ? name + '.exe' : name);
 }
 
@@ -186,6 +189,7 @@ export class Player {
      * rejects only if nothing could be played.
      */
     public async playQuery(item: { keyword?: string; id?: string }, onFinish: () => void): Promise<void> {
+        if (!mpvInstalled()) throw new Error('mpv not found. Install mpv to play songs.');
         const req = ++this.reqId;
         const q = item.id ? this.ytUrlPrefix + item.id : item.keyword ?? '';
         let track: Track | undefined;

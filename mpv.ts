@@ -7,8 +7,12 @@ import { appDir } from './paths';
 
 export function mpvBin(platform: NodeJS.Platform = process.platform): string {
     const bundled = platform === 'win32' ? ['mpv', 'mpv.exe'] : ['mpv.app', 'Contents', 'MacOS', 'mpv'];
-    // no portable mpv build exists for Linux: use the installed one
-    return process.env.MPV_BIN ?? (platform === 'linux' ? 'mpv' : path.join(appDir, 'resources', ...bundled));
+    if (process.env.MPV_BIN) return process.env.MPV_BIN;
+    if (platform === 'linux') {
+        const packaged = path.join(appDir, 'resources', 'mpv');
+        return fs.existsSync(packaged) ? packaged : 'mpv';
+    }
+    return path.join(appDir, 'resources', ...bundled);
 }
 
 /** A bare name (Linux) is looked up on PATH, as spawn does. */

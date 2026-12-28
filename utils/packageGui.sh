@@ -24,6 +24,14 @@ cp -R resources/. "$engine/resources" # the contents: resources may itself be a 
 cp "$(node -p process.execPath)" "$engine/node"
 
 if [[ $(uname) == Darwin ]]; then
+    licenses=$root/Contents/Resources/licenses
+else
+    licenses=$root/licenses
+fi
+mkdir -p "$licenses"
+cp installer/SOURCES.txt "$licenses/"
+
+if [[ $(uname) == Darwin ]]; then
     sips -s format png gui/assets/icon.ico --out "$stage/icon.png" >/dev/null
     sips -z 512 512 "$stage/icon.png" >/dev/null
     sips -s format icns "$stage/icon.png" --out "$root/Contents/Resources/icon.icns" >/dev/null
@@ -43,6 +51,13 @@ if [[ $(uname) == Darwin ]]; then
 </dict></plist>
 PLIST
     codesign --force -s - "$root" # ad hoc: an unsigned bundle is reported as damaged once downloaded
+fi
+
+# Verify the staged Linux resources are executable before making the archive.
+if [[ $(uname) == Linux ]]; then
+    "$engine/resources/mpv" --version >/dev/null
+    "$engine/resources/ffmpeg" -version >/dev/null
+    "$engine/resources/yt-dlp_linux" --version >/dev/null
 fi
 
 # the engine must find everything beside itself
