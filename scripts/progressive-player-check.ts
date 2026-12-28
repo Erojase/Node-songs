@@ -7,10 +7,15 @@ import { PassThrough } from 'stream';
 import { ProgressiveFile, Track } from '../fetcher';
 import { FetcherLike, Player, PlayerState } from '../player';
 import { killAll, pids } from './procs';
+import { mpvInstalled } from '../mpv';
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'progressive-player-check-'));
 const ffmpeg = path.join(path.resolve(__dirname, '..'), 'resources', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+if (!fs.existsSync(ffmpeg) || !mpvInstalled()) {
+    console.log('progressive-player-check: skipped (bundled ffmpeg or mpv is unavailable; run utils/resourceProvision.sh)');
+    process.exit(0);
+}
 
 function makeAudio(): string {
     const file = path.join(tmp, 'fallback.wav');

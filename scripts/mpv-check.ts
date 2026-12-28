@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { Mpv, MpvOptions, mpvBin, mpvVolume } from '../mpv';
+import { Mpv, MpvOptions, mpvBin, mpvInstalled, mpvVolume } from '../mpv';
 import { crossfade } from '../crossfade';
 import { pids } from './procs';
 
@@ -15,6 +15,11 @@ const wav = path.join(tmp, 'sine.wav');
 const short = path.join(tmp, 'short.wav');
 const alive = (file: string) => pids(file).length > 0;
 const sockets = () => fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(`sb-${process.pid}-`));
+
+if (!fs.existsSync(ff) || !mpvInstalled()) {
+    console.log('mpv-check: skipped (bundled ffmpeg or mpv is unavailable; run utils/resourceProvision.sh)');
+    process.exit(0);
+}
 
 /** Resolves with the exit code, failing after 5s. */
 function exit(source: string, opts: Partial<MpvOptions> = {}) {

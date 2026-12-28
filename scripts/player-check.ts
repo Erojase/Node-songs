@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Player, PlayerState } from '../player';
+import { mpvInstalled } from '../mpv';
 import { pids } from './procs';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -14,6 +15,11 @@ const wav = path.join(tmp, 'sine.wav');
 const long = path.join(tmp, 'long.wav');
 const player = new Player();
 player.volume = 0;
+
+if (!fs.existsSync(ff) || !mpvInstalled()) {
+    console.log('player-check: skipped (bundled ffmpeg or mpv is unavailable; run utils/resourceProvision.sh)');
+    process.exit(0);
+}
 
 const alive = (file: string) => pids(file).length > 0;
 async function until(cond: () => boolean, what: string) {

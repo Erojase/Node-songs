@@ -6,10 +6,15 @@ import path from 'path';
 import { FetcherLike, Player, PlayerState } from '../player';
 import { Track } from '../fetcher';
 import { dataDir } from '../paths';
+import { mpvInstalled } from '../mpv';
 import { killAll, pids } from './procs';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const ff = path.join(path.resolve(__dirname, '..'), 'resources', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+if (!fs.existsSync(ff) || !mpvInstalled()) {
+    console.log('preview-check: skipped (bundled ffmpeg or mpv is unavailable; run utils/resourceProvision.sh)');
+    process.exit(0);
+}
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-check-'));
 const sine = (name: string, sec: number) => {
     const f = path.join(tmp, name);
