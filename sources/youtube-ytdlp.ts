@@ -5,12 +5,8 @@ import { runYtDlp } from './ytdlp';
 // shortcut: longer playlists are cut here, page through them if anyone needs more
 export const PLAYLIST_MAX = 500;
 
-/** The videos of a playlist URL (from parseLink), without extracting any of them. */
-export async function youtubePlaylist(url: string, max = PLAYLIST_MAX): Promise<{ name: string; link: string }[]> {
-    const out = await runYtDlp([
-        url, '--flat-playlist', '--no-warnings', '--no-cache-dir', '--playlist-end', String(max),
-        '-O', '%(.{id,title})j'
-    ], 60000);
+/** Parse the flat-playlist JSON lines emitted by yt-dlp. */
+export function parseYoutubePlaylistOutput(out: string): { name: string; link: string }[] {
     return out.split('\n').flatMap(line => {
         let entry: { id?: unknown; title?: unknown };
         try { entry = JSON.parse(line) ?? {}; } catch { return []; }
@@ -20,6 +16,15 @@ export async function youtubePlaylist(url: string, max = PLAYLIST_MAX): Promise<
         if (!name || /^\[(deleted|private) video\]$/i.test(name)) return [];
         return [{ name, link: `https://www.youtube.com/watch?v=${id}` }];
     });
+}
+
+/** The videos of a playlist URL (from parseLink), without extracting any of them. */
+export async function youtubePlaylist(url: string, max = PLAYLIST_MAX): Promise<{ name: string; link: string }[]> {
+    const out = await runYtDlp([
+        url, '--flat-playlist', '--no-warnings', '--no-cache-dir', '--playlist-end', String(max),
+        '-O', '%(.{id,title})j'
+    ], 60000);
+    return parseYoutubePlaylistOutput(out);
 }
 
 /** YouTube's "Mix" for a video (the seed comes first): one request. Empty, with no request, for other sources. */

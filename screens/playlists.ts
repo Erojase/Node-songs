@@ -14,6 +14,8 @@ export interface Pickers {
     busy<T>(crumb: string, text: string, work: () => Promise<T>): Promise<T>;
 }
 
+export type YoutubePlaylistLoader = (url: string) => Promise<ISong[]>;
+
 const numbered = (songs: ISong[]) => songs.map((s, i) => `${String(i + 1).padStart(2)}. ${s.name}`);
 
 /** A typed or drag-and-dropped path: quoted, backslash-escaped or starting with ~. */
@@ -26,7 +28,8 @@ const filePath = (raw: string) => {
 export class PlaylistsScreen {
 
     constructor(private readonly ctx: ScreenContext, private readonly playlist: Playlist,
-        private readonly queue: Queue, private readonly ui: Pickers) {}
+        private readonly queue: Queue, private readonly ui: Pickers,
+        private readonly loadYoutubePlaylist: YoutubePlaylistLoader = youtubePlaylist) {}
 
     async run(): Promise<void> {
         const items: [string, () => Promise<void>][] = [
@@ -143,7 +146,7 @@ export class PlaylistsScreen {
         }
         const url = link?.playlist;
         const songs = url
-            ? await this.ui.busy("importing", "Reading the playlist...", () => youtubePlaylist(url))
+            ? await this.ui.busy("importing", "Reading the playlist...", () => this.loadYoutubePlaylist(url))
             : parseSongList(fs.readFileSync(filePath(from), "utf-8"));
         if (!songs.length) {
             this.ctx.setToast(url ? "No videos in that playlist" : "No songs in that file", "error");

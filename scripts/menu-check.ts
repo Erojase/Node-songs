@@ -3,12 +3,14 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { PassThrough } from "stream";
+import { execFile } from "child_process";
 import { Input } from "../input";
 import { History } from "../history";
 import { LyricsClient } from "../lyrics";
 import { Menu } from "../menu";
 import { PlayerState } from "../player";
 import { Playlist } from "../playlist";
+import { parseYoutubePlaylistOutput } from "../sources/youtube-ytdlp";
 
 // capture frames instead of drawing them
 let frame = "";
@@ -19,6 +21,20 @@ const tick = () => new Promise((r) => setImmediate(r));
 const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
 
 (async () => {
+    const nodeChildStdoutWorks = await new Promise<boolean>((resolve) => {
+        execFile(process.execPath, ["-e", "process.stdout.write('ok')"], (err, stdout) => resolve(!err && stdout === "ok"));
+    });
+    const playlistEntries = [
+        { id: "aaaaaaaaaaa", title: "One\u001b" },
+        { id: "bbbbbbbbbbb", title: "[Private video]" },
+        { id: "../../etc", title: "bad id" },
+        { id: "ccccccccccc", title: "Two" },
+    ];
+    const playlistOutput = [...playlistEntries.map((e) => JSON.stringify(e)), "not json", "null", ""].join("\n");
+    assert.deepStrictEqual(parseYoutubePlaylistOutput(playlistOutput), [
+        { name: "One", link: "https://www.youtube.com/watch?v=aaaaaaaaaaa" },
+        { name: "Two", link: "https://www.youtube.com/watch?v=ccccccccccc" },
+    ]);
     const input = new Input();
     const press = async (name: string) => { (input as any).push({ name, ch: "" }); await tick(); };
     const player = { state: PlayerState.Idle, volume: 50, position: 0, duration: 0, currentTrack: undefined as any,
@@ -29,7 +45,8 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menu-check-"));
     const playlists = new Playlist(player as any, dir);
     const history = new History(path.join(os.tmpdir(), `menu-check-history-${process.pid}.json`));
-    const menu = new Menu(player as any, playlists, input, settings as any, history);
+    const menu = new Menu(player as any, playlists, input, settings as any, history, undefined, undefined,
+        nodeChildStdoutWorks ? undefined : async () => parseYoutubePlaylistOutput(playlistOutput));
     void menu.run();
     await tick();
 
@@ -71,15 +88,8 @@ const selected = () => frame.match(/▸ (.+?)(?: {2}|\s*$)/m)?.[1].trim();
     assert.deepStrictEqual(playlists.GetSongs("links"), [{ name: "Linked [2J song", link: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }]);
 
     const fake = path.join(dir, "fake-yt-dlp.js");
-    const entries = [
-        { id: "aaaaaaaaaaa", title: "One\u001b" },
-        { id: "bbbbbbbbbbb", title: "[Private video]" },
-        { id: "../../etc", title: "bad id" },
-        { id: "ccccccccccc", title: "Two" },
-    ];
-    const output = [...entries.map((e) => JSON.stringify(e)), "not json", "null", ""].join("\n");
-    fs.writeFileSync(fake, `process.stdout.write(${JSON.stringify(output)});\n`);
-    process.env.YTDLP_BIN = fake;
+    fs.writeFileSync(fake, `process.stdout.write(${JSON.stringify(playlistOutput)});\n`);
+    if (nodeChildStdoutWorks) process.env.YTDLP_BIN = fake;
     answer = "https://www.youtube.com/playlist?list=PL123";
     await open("Import Song List");
     await press("return");

@@ -11,7 +11,7 @@ import { Plays } from "./plays";
 import { youtubeRelated } from "./sources/youtube-ytdlp";
 import { HistoryScreen } from "./screens/history";
 import { LyricsScreen } from "./screens/lyrics";
-import { Pickers, PlaylistsScreen } from "./screens/playlists";
+import { Pickers, PlaylistsScreen, YoutubePlaylistLoader } from "./screens/playlists";
 import { Help, Screen, SEEK, ScreenContext } from "./screens/screen";
 import { SettingsScreen } from "./screens/settings";
 import { searchYoutube } from "./sources";
@@ -51,7 +51,7 @@ export class Menu {
         ["Exit", "leave Soundbound", async () => this.quit()],
     ];
 
-    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History(), queueFile?: string, plays = new Plays()) {
+    constructor(private player: Player, playlist: Playlist, private input: Input, private settings: Settings, history = new History(), queueFile?: string, plays = new Plays(), loadYoutubePlaylist?: YoutubePlaylistLoader) {
         this.queue = new Queue(player, () => this.paint(), (msg) => this.setToast(`Error: ${msg}`, "error"), Math.random, queueFile);
         this.queue.onPlayed = (track) => { history.add(track); plays.start(track); };
         setInterval(() => {
@@ -75,7 +75,7 @@ export class Menu {
             pickSong: (query) => this.pickSong(query),
             busy: (crumb, text, work) => this.busy(crumb, text, work),
         };
-        this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, pickers);
+        this.playlists = new PlaylistsScreen(ctx, playlist, this.queue, pickers, loadYoutubePlaylist);
         this.historyScreen = new HistoryScreen(ctx, "History", history, this.queue, pickers, this.playlists);
         this.mostPlayedScreen = new HistoryScreen(ctx, "Most Played", plays, this.queue, pickers, this.playlists);
         const restored = this.queue.upcoming.length;
