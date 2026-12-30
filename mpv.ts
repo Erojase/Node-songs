@@ -10,7 +10,8 @@ export function mpvBin(platform: NodeJS.Platform = process.platform): string {
     if (process.env.MPV_BIN) return process.env.MPV_BIN;
     if (platform === 'linux') {
         const packaged = path.join(appDir, 'resources', 'mpv');
-        return fs.existsSync(packaged) ? packaged : 'mpv';
+        // Windows keeps a folder of this name
+        return fs.statSync(packaged, { throwIfNoEntry: false })?.isFile() ? packaged : 'mpv';
     }
     return path.join(appDir, 'resources', ...bundled);
 }
