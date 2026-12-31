@@ -1,8 +1,10 @@
 # Soundbound
 
-Terminal music player. Type a song name, it searches YouTube, downloads the audio as wav (cached in `temp/`) and plays it with mpv. Playlists are JSON files in `playlists/`.
+Music player for the terminal, with a desktop app for Windows, macOS and Linux. Type a song name, it searches YouTube, downloads the audio (cached in `temp/`) and plays it with mpv. Playlists are JSON files in `playlists/`.
 
-## Setup (macOS 15 or later)
+[Download the latest desktop release](https://github.com/Erojase/Node-songs/releases/latest), or run the terminal app from source.
+
+## Terminal app (macOS 15 or later)
 
 ```sh
 bash utils/resourceProvision.sh   # downloads yt-dlp, ffmpeg, mpv into resources/ (sha256-verified)
@@ -12,20 +14,23 @@ npm start
 
 The ffmpeg build is x86_64 only, so it runs under Rosetta on Apple Silicon. mpv is native; set `MPV_BIN` to use another mpv binary.
 
-## Windows (64-bit, 10 or later)
+## Desktop app
 
 Every push to `main` publishes a standalone desktop app for Windows, macOS and Linux. Each package includes Node, yt-dlp, mpv and ffmpeg; users do not need to install those separately. Releases are numbered `X.Y.Z` and each one bumps the patch; to bump the minor or major, push a tag such as `0.1.0` and the next release is `0.1.1`.
 
 - macOS 15 or later: open `Soundbound-macos-arm64.dmg` (or `-x64` on Intel) and drag Soundbound onto Applications. The app is not notarized, so run `xattr -dr com.apple.quarantine /Applications/Soundbound.app` once. On Apple Silicon the bundled ffmpeg needs Rosetta.
 - Linux x64: unpack `Soundbound-linux-x64.tar.gz` and run `soundbound/soundbound`. The archive includes Node, yt-dlp, mpv and ffmpeg.
+- Windows (64-bit, 10 or later): run `Soundbound-Setup.exe`. The installer is not signed, so SmartScreen warns first: choose **More info**, then **Run anyway**. It installs for the current user, without admin rights, into `%LOCALAPPDATA%\Programs\Soundbound`, and adds Start menu and desktop shortcuts. Licences of the bundled programs are in its `licenses` folder, with links to the source code of the GPL ones: [ffmpeg 9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1) and [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0).
 
-On Windows, run `Soundbound-Setup.exe`. The installer is not signed, so SmartScreen warns first: choose **More info**, then **Run anyway**. It installs for the current user, without admin rights, into `%LOCALAPPDATA%\Programs\Soundbound`, and adds Start menu and desktop shortcuts. Licences of the bundled programs are in its `licenses` folder, with links to the source code of the GPL ones: [ffmpeg 9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1) and [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0).
+The app keeps playlists, settings, history, downloaded songs and covers (YouTube thumbnails, at most 1,000) in `%LOCALAPPDATA%\Soundbound` on Windows, `~/Library/Application Support/Soundbound` on macOS and `~/.local/share/Soundbound` on Linux. Uninstalling leaves them. If something goes wrong, `engine.log` in that folder has the technical details.
 
-Playlists, settings, downloaded songs and covers (YouTube thumbnails, at most 1,000) are kept in `%LOCALAPPDATA%\Soundbound`; uninstalling leaves them. The Windows app has no song history. Its **Lyrics** button shows the best LRCLIB match, without the list of matches of the terminal app. If something goes wrong, `engine.log` in that folder has the technical details.
+It has History, Most played and Offline lists, settings, shuffle, repeat and radio. Click a timed lyric line to seek. **Lyrics** shows the best LRCLIB match, without the list of matches of the terminal app.
 
-To develop: run `utils/resourceProvision.ps1`, `npm ci` and `npm run build:engine`, then in `gui/` run `cargo run` with `SOUNDBOUND_ENGINE_DIR` set to `..\dist-engine` (it needs `node` on `PATH`, and `resources/` copied into `dist-engine/`).
+To develop, provision `resources/` (`utils/resourceProvision.ps1` on Windows, `bash utils/resourceProvision.sh` elsewhere), run `npm ci` and `npm run build:engine`, and copy or link `resources/` into `dist-engine/`. Then in `gui/` run `cargo run` with `SOUNDBOUND_ENGINE_DIR` set to the full path of `dist-engine` (it needs `node` on `PATH`).
 
 ## Queue
+
+This and the sections below describe the terminal app.
 
 - **Play Song**, **Add to Queue** and **Add Song** list up to 10 YouTube results. Nothing downloads until you choose one.
 - **Add to Queue** keeps prompting, so you can line up several songs. Press enter on an empty line to finish.
@@ -59,8 +64,8 @@ To compare first-range, preview, and full-download timings for one query, run `n
 - Main menu: left/right to move, enter to select.
 - Lists: up/down, enter to choose, escape to go back.
 - Text prompts: enter confirms, escape cancels.
-- Play/pause media key works globally. macOS needs the terminal app to be allowed under
-  System Settings → Privacy & Security → Accessibility (and Input Monitoring); without it the key is ignored and the rest still works.
+- Ctrl+Alt+Space plays or pauses from any window. macOS needs the terminal app to be allowed under
+  System Settings → Privacy & Security → Accessibility (and Input Monitoring); without it the shortcut is ignored and the rest still works.
 - Volume changes apply immediately and are remembered for the next launch.
 - Press l on the main screen or choose Lyrics to view timed lyrics for the current track. Use left/right to seek; the current line follows playback. LRCLIB is queried on demand and candidates are shown when metadata matching is uncertain.
 
@@ -72,14 +77,15 @@ On macOS the current song also appears in Control Center's Now Playing, with pla
 |---|---|
 | `npm start` | run the app |
 | `npm run typecheck` | `tsc --noEmit` (strict) |
+| `npm test` | type check and every self-check |
 | `npm run build` | bundle + package a macOS binary into `dist/` (copies `resources/` next to it) |
-| `npx tsx scripts/<name>-check.ts` | `player`, `playlist`, `input` self-checks (`player` needs `resources/`) |
+| `npx tsx scripts/<name>-check.ts` | run one self-check |
 
 ## Layout
 
-`index.ts` wiring · `menu.ts` UI · `input.ts` keyboard · `player.ts` yt-dlp + mpv · `playlist.ts` playlist storage · `keys.ts` key names
+`index.ts` wiring · `menu.ts` and `screens/` terminal UI · `queue.ts` sequencing · `player.ts` mpv · `fetcher.ts` cache and downloads · `resolver.ts` and `sources/` music sources · `engine.ts` and `gui/` desktop app
 
 ## Notes
 
 Downloading from YouTube may violate its Terms of Service. Use for content you are allowed to download.
-Cached wavs older than 30 days are deleted at startup.
+By default, cached audio older than 30 days is deleted at startup and the cache is capped at 500 MB; both are in Settings.
